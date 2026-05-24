@@ -1,0 +1,94 @@
+<div align="center">
+
+# PrepWise
+
+### Rehearse the interview before the interview.
+
+An AI interview-prep platform that runs two modes on one engine — a **coached practice room** that scores every answer in real time, and a **no-hints mock interview** with a lip-synced video avatar that talks back over WebRTC. Speak your answer, get it transcribed live, and hear structured feedback in a natural voice **after the first phrase, not after the full response**.
+
+Built during an 8-week product sprint. The hard part wasn't the AI — it was the latency budget: **time-to-first-audio was cut from 3–4s to a few hundred milliseconds** by streaming GPT tokens straight into the TTS socket instead of waiting for a finished sentence.
+
+[![Live Demo](https://img.shields.io/badge/live-prepwise--prod.vercel.app-000000?style=flat-square&logo=vercel)](https://prepwise-prod.vercel.app/)
+[![Next.js 14](https://img.shields.io/badge/Next.js-14-000000?style=flat-square&logo=next.js)](https://nextjs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Cartesia Sonic-3](https://img.shields.io/badge/TTS-Cartesia%20Sonic--3-6C4DF6?style=flat-square)](https://cartesia.ai/)
+[![Simli](https://img.shields.io/badge/Avatar-Simli%20WebRTC-1FD3FF?style=flat-square)](https://simli.ai/)
+
+**[▶ Try the live demo →](https://prepwise-prod.vercel.app/)**
+
+</div>
+
+---
+
+## Two modes, one engine
+
+PrepWise is built on a single interview engine — question selection, speech-to-text, evaluation, and voice — with two very different front ends bolted on top.
+
+| | **Practice mode** | **Mock interview** |
+|---|---|---|
+| **Feel** | A coach in your ear | The real thing |
+| **Coaching** | Real-time hints — what the interviewer is *looking for* and *points to cover* | None. You're on your own |
+| **Voice** | "Linda" reads back structured feedback after each answer | Avatar asks, listens, moves on |
+| **Face** | Voice only | Simli video avatar with WebRTC lip-sync |
+| **Scoring** | Per-answer 0–100 breakdown, immediately | Session-level results at the end |
+| **Flow** | You control the pace | Warmup → pleasantries → questions, auto-advancing |
+
+Both modes share the same hands-free loop: **silence detection auto-submits your answer**, so you never touch the keyboard mid-thought.
+
+---
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Framework | Next.js 14 (App Router) · React 18 |
+| Language | TypeScript 5 |
+| Styling | Tailwind CSS 3 · `tailwindcss-animate` · shadcn-style UI (Radix Slot + CVA) |
+| Motion / Icons | Framer Motion · Lucide |
+| Database | MongoDB · Mongoose 9 |
+| Auth | JWT via **jose** (HS256) in an httpOnly cookie · bcryptjs |
+| LLM | OpenAI **gpt-4o-mini** via the Vercel **AI SDK** (`ai` + `@ai-sdk/openai`) |
+| Text-to-Speech | **Cartesia Sonic-3** — token-level streaming over raw WebSocket + SSE (`ws`) |
+| Speech-to-Text | **Web Speech API** (browser-native) |
+| Video Avatar | **Simli** (`simli-client`, WebRTC via LiveKit transport, real-time lip-sync) |
+| Validation | Zod |
+
+> **Note:** there is no `cartesia` or `openai` npm package in the app — Cartesia is called directly over WebSocket/SSE, and OpenAI is reached through `@ai-sdk/openai`. That's deliberate: the token-streaming trick needs raw socket access.
+
+---
+
+## Project structure
+
+```
+prepwise/
+├── frontend/                         # the shipped Next.js app
+│   └── src/
+│       ├── app/
+│       │   ├── (dashboard)/          # shared dashboard layout
+│       │   │   ├── dashboard/        # home — readiness overview + recent activity
+│       │   │   ├── analytics/        # performance trends over time
+│       │   │   ├── practice/         # coached sessions  →  [id]/results
+│       │   │   └── mock-interview/   # avatar interview   →  [id]
+│       │   ├── auth/                 # login / signup
+│       │   └── api/
+│       │       ├── auth/             # signin · signup · signout · me   (jose JWT)
+│       │       ├── dashboard/        # readiness + activity data
+│       │       ├── interview/        # start · answer · current · end · summary
+│       │       ├── sessions/         # session list
+│       │       ├── questions/seed/   # question bank seeding
+│       │       ├── tts/              # ★ token-streamed TTS (Cartesia WS + SSE)
+│       │       └── simli/token/      # avatar WebRTC session tokens
+│       ├── hooks/
+│       │   ├── useSpeechRecognition.ts   # browser speech-to-text
+│       │   ├── useStreamingAudio.ts      # gap-less PCM playback (Web Audio)
+│       │   └── useSimliAvatar.ts         # WebRTC avatar + PCM downsampling
+│       ├── lib/
+│       │   ├── evaluate-answer.ts        # ★ scoring rubric & AI evaluation
+│       │   ├── auth.ts / auth-guard.ts   # jose JWT sign / verify / withAuth
+│       │   ├── mongodb.ts                # connection singleton
+│       │   ├── models/                   # Mongoose schemas
+│       │   └── questions/                # selection + job-board import
+│       └── components/                   # landing, dashboard shell, shadcn ui
+└── did-experiment/                   # early D-ID / LangChain avatar prototype (not shipped)
+```
+
