@@ -20,6 +20,35 @@ Built during an 8-week product sprint. The hard part wasn't the AI — it was th
 
 ---
 
+## The screens
+
+<div align="center">
+
+<img src="https://res.cloudinary.com/dsywwgmcs/image/upload/v1775470185/prepwise-4_moc9uz.png" width="880" alt="PrepWise dashboard — session count, practice hours, technical & behavioural readiness, and recent activity with per-session feedback" />
+
+<sub><b>Dashboard</b> · at-a-glance readiness — total sessions, practice hours, technical vs. behavioural readiness, and a feed of recent sessions each with its own feedback.</sub>
+
+<br/><br/>
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="https://res.cloudinary.com/dsywwgmcs/image/upload/v1775470183/prepwise-3_lr47sh.png" alt="Practice setup wizard — step 1 of 3, multi-select question categories" />
+<br/>
+<sub><b>Practice setup</b> · a 3-step wizard. Pick any mix of Technical, Behavioural, Product, Introduction, or import Custom questions from a job board.</sub>
+</td>
+<td width="50%" valign="top">
+<img src="https://res.cloudinary.com/dsywwgmcs/image/upload/v1775470184/prepwise-1_bdewzs.png" alt="Mock interview — Simli video avatar interviewer with participant tiles and a live transcript" />
+<br/>
+<sub><b>Mock interview</b> · a full video-call simulation. A lip-synced Simli avatar asks the questions while a live transcript captures both sides — no hints, just like the real thing.</sub>
+</td>
+</tr>
+</table>
+
+</div>
+
+---
+
 ## Two modes, one engine
 
 PrepWise is built on a single interview engine — question selection, speech-to-text, evaluation, and voice — with two very different front ends bolted on top.
