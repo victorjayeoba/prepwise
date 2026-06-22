@@ -66,6 +66,71 @@ Both modes share the same hands-free loop: **silence detection auto-submits your
 
 ---
 
+## How an answer becomes a score
+
+```mermaid
+flowchart LR
+    Mic["🎙 You speak"] --> STT["Web Speech API<br/><sub>live transcript</sub>"]
+    STT --> Silence["Silence detector<br/><sub>auto-submit</sub>"]
+    Silence --> Eval["evaluate-answer.ts<br/><sub>gpt-4o-mini · streamObject</sub>"]
+    Eval --> Score["Score 0–100<br/><sub>4 dimensions × 0–25</sub>"]
+    Eval --> Voice["Cartesia Sonic-3<br/><sub>token-streamed TTS</sub>"]
+    Voice --> Ear["🔊 Spoken feedback"]
+    Score --> UI["Breakdown +<br/>strengths / fixes"]
+
+    classDef ai fill:#6C4DF6,stroke:#6C4DF6,color:#fff,stroke-width:2px;
+    classDef io fill:#0B1216,stroke:#1FD3FF,color:#F4F6F8,stroke-width:2px;
+    class Eval,Voice ai
+    class Mic,Ear,Score io
+```
+
+### The scoring rubric
+
+Every spoken answer is scored by `gpt-4o-mini` against a Zod-typed rubric in [`lib/evaluate-answer.ts`](frontend/src/lib/evaluate-answer.ts). Four dimensions, each **0–25**, summed to a **0–100** total:
+
+| Dimension | Weight | What it measures |
+|---|---|---|
+| **Relevance** | 0–25 | How directly the answer addresses the question asked |
+| **Coverage** | 0–25 | How many of the expected topics / keywords it hits |
+| **Clarity** | 0–25 | Structure and logical flow — STAR method is rewarded |
+| **Depth** | 0–25 | Concrete examples, metrics, and specifics over generalities |
+
+The model returns `strengths`, `improvements`, and a `sampleAnswer` alongside the numbers, and is calibrated *generously for spoken answers* (a solid verbal answer lands 55–70, not a written-essay 90). If `OPENAI_API_KEY` is absent or the call fails, it degrades gracefully to a keyword-match fallback so the app never hard-stops.
+
+---
+
+## The latency story
+
+The feature that took the most engineering isn't visible in a screenshot: **you hear feedback almost as soon as the model starts thinking it.**
+
+The naive path — generate the full feedback, hand the finished text to a TTS API, play the result — costs 3–4 seconds of dead air. PrepWise instead pipes **GPT tokens directly into a Cartesia WebSocket** as they stream in:
+
+```mermaid
+sequenceDiagram
+    participant GPT as gpt-4o-mini
+    participant Buf as Token buffer
+    participant Cartesia as Cartesia WS (sonic-3)
+    participant Client as Browser (Web Audio)
+
+    loop token by token
+        GPT->>Buf: stream text token
+        Note over Buf: flush at 60 chars<br/>(continue: true)
+        Buf->>Cartesia: partial phrase
+        Cartesia-->>Client: base64 PCM chunk
+        Client->>Client: s16le → Float32,<br/>gap-less schedule
+    end
+    Note over Client: audio begins after the<br/>FIRST phrase, not the full answer
+```
+
+- **Feedback mode** streams GPT → Cartesia WebSocket, flushing to the voice engine every ~60 characters (`continue: true`), so speech begins after the first phrase instead of the whole response. *(The ~300 ms target lives as a design note in [`api/tts/route.ts`](frontend/src/app/api/tts/route.ts) — the win is architectural: no wait for a finished sentence.)*
+- **Templated speech** (questions, warmups, transitions) skips GPT entirely and hits Cartesia's **SSE** endpoint with pre-written text — even faster.
+- The browser plays it back with the **Web Audio API** at 24 kHz, buffering ~200 ms PCM windows and scheduling them gap-lessly so there are no clicks between chunks.
+- For the avatar, that same 24 kHz PCM is **downsampled to 16 kHz on the fly** and fed to Simli in 960-byte frames to drive lip-sync.
+
+Audio format throughout: `pcm_s16le`, 24 kHz, `container: raw`, model `sonic-3`.
+
+---
+
 ## Tech stack
 
 | Layer | Technology |
