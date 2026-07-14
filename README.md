@@ -186,3 +186,61 @@ prepwise/
 └── did-experiment/                   # early D-ID / LangChain avatar prototype (not shipped)
 ```
 
+---
+
+## Getting started
+
+### Prerequisites
+
+- Node.js 18+
+- A MongoDB instance (Atlas or local)
+- API keys: **OpenAI**, **Cartesia**, **Simli**
+
+### Install & run
+
+```bash
+cd frontend
+npm install
+```
+
+Create `frontend/.env.local`:
+
+```env
+MONGODB_URI=your_mongodb_connection_string
+JWT_SECRET=your_long_random_secret
+OPENAI_API_KEY=your_openai_api_key
+CARTESIA_API_KEY=your_cartesia_api_key
+SIMLI_API_KEY=your_simli_api_key
+```
+
+```bash
+npm run dev
+```
+
+Open **[http://localhost:3000](http://localhost:3000)**. On first run, seed the question bank via the `api/questions/seed` route.
+
+> Speech-to-text uses the browser-native Web Speech API — use **Chrome** (or another Chromium browser) for the fullest support.
+
+---
+
+## Team
+
+| Name | Role |
+|------|------|
+| **Linda Umegboro** | Product Manager |
+| **Sarah Igbinosa** | UI/UX Designer |
+| **Tijani Abiola** | Software Developer |
+| **Jayeoba Victor** | Full-Stack Developer · AI/ML |
+
+### Mentors
+
+| Name | Role |
+|------|------|
+| **Damola (Oyindamola Akinleye)** | Program Lead |
+| **Ashley Lim** | Mentor |
+| **Hyunhee Ahn** | UX Designer @ Amazon |
+| **Noris Atsina** | Mentor |
+
+<div align="center">
+<sub>Built during an 8-week product sprint · <a href="https://prepwise-prod.vercel.app/">prepwise-prod.vercel.app</a></sub>
+</div>
