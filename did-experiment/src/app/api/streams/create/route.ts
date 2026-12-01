@@ -13,7 +13,6 @@ export async function POST(request: NextRequest) {
         const encodedKey = Buffer.from(apiKey).toString('base64');
 
         console.log('Creating stream for agent:', agentId);
-        console.log('Encoded key (first 20 chars):', encodedKey.substring(0, 20) + '...');
 
         const response = await fetch(`https://api.d-id.com/agents/${agentId}/streams`, {
             method: 'POST',
