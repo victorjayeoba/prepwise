@@ -1,5 +1,5 @@
 {
-  "name": "d-id-frontend",
+  "name": "prepwise",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -17,7 +17,6 @@
     "clsx": "^2.1.1",
     "framer-motion": "^12.34.0",
     "jose": "^6.1.3",
-    "jsonwebtoken": "^9.0.3",
     "lucide-react": "^0.400.0",
     "mongoose": "^9.2.3",
     "next": "^14.2.0",
@@ -26,11 +25,10 @@
     "simli-client": "^3.0.1",
     "tailwind-merge": "^2.4.0",
     "ws": "^8.19.0",
-    "zod": "^3.23.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
-    "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",
