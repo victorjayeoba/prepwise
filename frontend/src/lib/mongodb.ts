@@ -1,59 +1,33 @@
 /**
- * MongoDB Connection Utility
- *
- * This function connects to the database using Mongoose.
- * It uses a global cache to avoid creating multiple connections
- * during development (hot reloads) and across API requests.
- *
- * How it works:
- * - `cached.mbongoose.conn` stores the active database connection
- * - `cached.mongoose.promise` stores the ongoing connection attempt
- *
- * On first call:
- * - A new connection is created and stored
- *
- * On subsequent calls:
- * - The existing connection is reused (no new connection is made)
- *
- * This prevents:
- * - Multiple database connections
- * - Performance issues
- * - "Too many connections" errors
- *
- * Designed for use in Next.js API routes and server components.
+ * Cached Mongoose connection, shared across API requests and dev hot reloads.
+ * Never throws at import time, so `next build` works without any env vars.
  */
 import mongoose from "mongoose";
 import dns from "node:dns/promises";
-dns.setServers(["1.1.1.1", "8.8.8.8"]);
 
-const MONGODB_URI = process.env.MONGODB_URI!;
-
-if (!MONGODB_URI) {
-  throw new Error(
-    "Please define the MONGODB_URI environment variable in .env.local",
-  );
-}
-
-let cached = global as typeof globalThis & {
-  mongoose: {
-    conn: typeof mongoose | null;
-    promise: Promise<typeof mongoose> | null;
-  };
-};
-
-if (!cached.mongoose) {
-  cached.mongoose = { conn: null, promise: null };
-}
+type Cache = { conn: typeof mongoose | null; promise: Promise<typeof mongoose> | null };
+const g = globalThis as typeof globalThis & { mongoose?: Cache };
+const cached: Cache = (g.mongoose ??= { conn: null, promise: null });
 
 export async function connectDB() {
-  if (cached.mongoose.conn) {
-    return cached.mongoose.conn;
+  if (cached.conn) return cached.conn;
+
+  if (!cached.promise) {
+    const uri = process.env.MONGODB_URI;
+    if (!uri) throw new Error("MONGODB_URI is not set");
+
+    // Some ISPs' DNS resolvers fail the SRV lookups that mongodb+srv:// URIs need.
+    // Opt in with DNS_SERVERS="1.1.1.1,8.8.8.8" to use public resolvers instead.
+    if (process.env.DNS_SERVERS) {
+      dns.setServers(process.env.DNS_SERVERS.split(",").map((s) => s.trim()).filter(Boolean));
+    }
+
+    cached.promise = mongoose.connect(uri).catch((err) => {
+      cached.promise = null; // let the next request retry instead of caching the failure
+      throw err;
+    });
   }
 
-  if (!cached.mongoose.promise) {
-    cached.mongoose.promise = mongoose.connect(MONGODB_URI);
-  }
-
-  cached.mongoose.conn = await cached.mongoose.promise;
-  return cached.mongoose.conn;
+  cached.conn = await cached.promise;
+  return cached.conn;
 }

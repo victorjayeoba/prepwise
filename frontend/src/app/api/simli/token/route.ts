@@ -1,28 +1,35 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
+import { withAuth } from "@/lib/auth-guard";
+import { rateLimit } from "@/lib/rate-limit";
+import { SIMLI_FACE_ID } from "@/lib/constants";
 
 export const dynamic = "force-dynamic";
 
-const SIMLI_API_KEY = process.env.SIMLI_API_KEY;
-
-export async function POST(req: NextRequest) {
-  if (!SIMLI_API_KEY) {
-    return NextResponse.json(
-      { error: "Simli API key not configured" },
-      { status: 500 }
-    );
-  }
-
+// Any client-supplied faceId is ignored: the face is fixed server-side.
+export async function POST() {
   try {
-    const { faceId } = await req.json();
+    const auth = await withAuth();
+    if (auth.error) return auth.error;
+
+    const limited = await rateLimit("simliToken", auth.userId);
+    if (limited) return limited;
+
+    const apiKey = process.env.SIMLI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: "Avatar service is not configured" },
+        { status: 500 }
+      );
+    }
 
     const res = await fetch("https://api.simli.ai/compose/token", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-simli-api-key": SIMLI_API_KEY,
+        "x-simli-api-key": apiKey,
       },
       body: JSON.stringify({
-        faceId: faceId || "afdb6a3e-3939-40aa-92df-01604c23101c",
+        faceId: SIMLI_FACE_ID,
         handleSilence: true,
         maxSessionLength: 3600,
         maxIdleTime: 300,
@@ -30,16 +37,15 @@ export async function POST(req: NextRequest) {
     });
 
     if (!res.ok) {
-      const text = await res.text();
-      console.error("Simli token error:", res.status, text);
+      // Log Simli's body server-side only; it never reaches the client.
+      console.error("Simli token error:", res.status, await res.text());
       return NextResponse.json(
-        { error: "Failed to create Simli session", details: text, status: res.status },
-        { status: 500 }
+        { error: "Failed to create Simli session" },
+        { status: 502 }
       );
     }
 
-    const data = await res.json();
-    return NextResponse.json(data);
+    return NextResponse.json(await res.json());
   } catch (error) {
     console.error("Simli token error:", error);
     return NextResponse.json(

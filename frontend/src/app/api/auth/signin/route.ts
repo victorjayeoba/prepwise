@@ -4,6 +4,7 @@ import { z } from "zod";
 import { connectDB } from "@/lib/mongodb";
 import { User } from "@/lib/models/user";
 import { signToken, setAuthCookie } from "@/lib/auth";
+import { rateLimit, clientIp } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -14,12 +15,14 @@ const signinSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const parsed = signinSchema.safeParse(body);
+    const limited = await rateLimit("signin", clientIp(req));
+    if (limited) return limited;
+
+    const parsed = signinSchema.safeParse(await req.json().catch(() => null));
 
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.errors[0].message },
+        { error: parsed.error.issues[0].message },
         { status: 400 }
       );
     }

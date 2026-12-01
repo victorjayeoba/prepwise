@@ -20,12 +20,11 @@ export async function POST(req: NextRequest) {
     const auth = await withAuth();
     if (auth.error) return auth.error;
 
-    const body = await req.json();
-    const parsed = startSchema.safeParse(body);
+    const parsed = startSchema.safeParse(await req.json().catch(() => null));
 
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.errors[0].message },
+        { error: parsed.error.issues[0].message },
         { status: 400 }
       );
     }

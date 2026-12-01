@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isValidObjectId } from "mongoose";
 import { withAuth } from "@/lib/auth-guard";
 import { InterviewSession } from "@/lib/models/interview-session";
 import { Question } from "@/lib/models/question";
@@ -16,6 +17,9 @@ export async function GET(
     if (auth.error) return auth.error;
 
     const { sessionId } = await params;
+    if (!isValidObjectId(sessionId)) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    }
 
     const session = await InterviewSession.findOne({
       _id: sessionId,
@@ -77,6 +81,7 @@ export async function GET(
         lookingFor: question.lookingFor,
         pointsToCover: question.pointsToCover,
       },
+      questionIndex: session.currentIndex,
       progress: {
         current: session.currentIndex + 1,
         total: session.questionIds.length,

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { connectDB } from "@/lib/mongodb";
+import { withAuth } from "@/lib/auth-guard";
 import { Session } from "@/lib/models/session";
-import { getAuthCookie, verifyToken } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -9,23 +8,14 @@ const PAGE_SIZE = 8;
 
 export async function GET(req: NextRequest) {
   try {
-    const token = await getAuthCookie();
-    if (!token) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await withAuth();
+    if (auth.error) return auth.error;
 
-    const payload = await verifyToken(token);
-    if (!payload) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    await connectDB();
-
-    const { searchParams } = new URL(req.url);
-    const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
+    const requested = Number(req.nextUrl.searchParams.get("page"));
+    const page = Number.isInteger(requested) && requested > 0 ? requested : 1;
     const skip = (page - 1) * PAGE_SIZE;
 
-    const userId = payload.userId;
+    const userId = auth.userId;
 
     const [sessions, total] = await Promise.all([
       Session.find({ userId })

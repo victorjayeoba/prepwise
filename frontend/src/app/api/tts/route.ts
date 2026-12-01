@@ -2,13 +2,46 @@ import { NextRequest, NextResponse } from "next/server";
 import { streamText, generateText } from "ai";
 import { openai } from "@ai-sdk/openai";
 import WebSocket from "ws";
+import { z } from "zod";
+import { withAuth } from "@/lib/auth-guard";
+import { rateLimit } from "@/lib/rate-limit";
+import { OPENAI_MODEL } from "@/lib/evaluate-answer";
 
 export const dynamic = "force-dynamic";
 
 const CARTESIA_API_KEY = process.env.CARTESIA_API_KEY;
+const CARTESIA_VERSION = "2024-11-13";
 const CARTESIA_WS_URL = "wss://api.cartesia.ai/tts/websocket";
 const CARTESIA_SSE_URL = "https://api.cartesia.ai/tts/sse";
-const VOICE_ID = "a33f7a4c-100f-41cf-a1fd-5822e8fc253f";
+const VOICE_ID = process.env.CARTESIA_VOICE_ID || "a33f7a4c-100f-41cf-a1fd-5822e8fc253f";
+
+const ttsSchema = z.object({
+  mode: z.enum([
+    "feedback",
+    "question",
+    "mock-warmup-intro",
+    "mock-warmup-followup",
+    "mock-warmup-to-question",
+    "mock-transition",
+    "mock-closing",
+  ]),
+  text: z.string().max(2000).optional(),
+  question: z.string().max(2000).optional(),
+  userName: z.string().max(100).optional(),
+  isFirstQuestion: z.boolean().optional(),
+  questionNumber: z.number().int().min(1).max(100).optional(),
+  totalQuestions: z.number().int().min(1).max(100).optional(),
+  evaluation: z
+    .object({
+      score: z.number().min(0).max(100).optional(),
+      strengths: z.array(z.string().max(500)).max(10).optional(),
+      improvements: z.array(z.string().max(500)).max(10).optional(),
+    })
+    .optional(),
+});
+
+type TtsRequest = z.infer<typeof ttsSchema>;
+type Push = (audio: Uint8Array) => void;
 
 // ── Template helpers (instant — no GPT call) ─────────────────────────
 
@@ -95,6 +128,19 @@ function warmupToQuestionText(firstQuestion: string): string {
   return `${react}<break time="200ms"/> ${transition}${reassurePart}<break time="400ms"/> ${firstQuestion}`;
 }
 
+// ── Cartesia request body (shared by WebSocket and SSE) ─────────────
+
+function cartesiaPayload(transcript: string, extra: Record<string, unknown>) {
+  return {
+    model_id: "sonic-3",
+    transcript,
+    voice: { mode: "id", id: VOICE_ID },
+    output_format: { container: "raw", encoding: "pcm_s16le", sample_rate: 24000 },
+    language: "en",
+    ...extra,
+  };
+}
+
 // ── GPT streaming → Cartesia WebSocket → PCM audio stream ───────────
 // This pipes GPT text tokens directly into Cartesia as they generate,
 // so the user hears audio within ~300ms of the first token.
@@ -102,117 +148,71 @@ function warmupToQuestionText(firstQuestion: string): string {
 function streamGPTThroughCartesia(
   systemPrompt: string,
   userPrompt: string,
-  controller: ReadableStreamDefaultController<Uint8Array>
+  push: Push,
+  signal: AbortSignal
 ): Promise<void> {
-  return new Promise(async (resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const contextId = crypto.randomUUID();
-    let wsOpen = false;
-    let gptDone = false;
+    const ws = new WebSocket(
+      `${CARTESIA_WS_URL}?cartesia_version=${CARTESIA_VERSION}&api_key=${CARTESIA_API_KEY}`
+    );
 
-    // 1. Open Cartesia WebSocket
-    const wsUrl = `${CARTESIA_WS_URL}?cartesia_version=2024-11-13&api_key=${CARTESIA_API_KEY}`;
-    const ws = new WebSocket(wsUrl);
+    let settled = false;
+    const finish = (err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      ws.terminate();
+      if (err) reject(err);
+      else resolve();
+    };
+    const onAbort = () => finish(new Error("Aborted"));
+    signal.addEventListener("abort", onAbort);
 
-    ws.on("error", (err) => {
-      console.error("Cartesia WS error:", err);
-      reject(err);
-    });
+    ws.on("error", finish);
+    // Always settle on close; a close before "done" is an error (no-op if already settled).
+    ws.on("close", () => finish(new Error("Cartesia WebSocket closed before audio finished")));
 
-    ws.on("close", () => {
-      if (!gptDone) reject(new Error("WebSocket closed early"));
-    });
-
-    // 2. Receive audio chunks from Cartesia → enqueue to client
+    // Audio chunks from Cartesia → client
     ws.on("message", (raw) => {
       try {
         const msg = JSON.parse(raw.toString());
         if (msg.context_id !== contextId) return;
-
-        if (msg.type === "chunk" && msg.data) {
-          const binaryStr = atob(msg.data);
-          const bytes = new Uint8Array(binaryStr.length);
-          for (let i = 0; i < binaryStr.length; i++) {
-            bytes[i] = binaryStr.charCodeAt(i);
-          }
-          controller.enqueue(bytes);
-        }
-
-        if (msg.type === "done" || (msg.type === "chunk" && msg.done)) {
-          controller.close();
-          ws.close();
-          resolve();
-        }
-
-        if (msg.type === "error") {
-          console.error("Cartesia error:", msg);
-          reject(new Error(msg.error || "Cartesia error"));
-        }
-      } catch {
-        // Skip malformed messages
+        if (msg.type === "chunk" && msg.data) push(Buffer.from(msg.data, "base64"));
+        if (msg.type === "done" || (msg.type === "chunk" && msg.done)) finish();
+        if (msg.type === "error") finish(new Error(msg.error || "Cartesia error"));
+      } catch (err) {
+        finish(err);
       }
     });
 
+    // GPT text → Cartesia, flushed every ~60 chars for natural pacing
     ws.on("open", async () => {
-      wsOpen = true;
-
       try {
-        // 3. Stream GPT text → push chunks into Cartesia
         const result = streamText({
-          model: openai("gpt-4o-mini"),
+          model: openai(OPENAI_MODEL),
           system: systemPrompt,
           prompt: userPrompt,
           temperature: 0.6,
           maxOutputTokens: 350,
+          abortSignal: signal,
         });
 
         let buffer = "";
-        const FLUSH_THRESHOLD = 60; // characters — send a chunk every ~60 chars for natural pacing
-
-        for await (const chunk of result.textStream) {
-          buffer += chunk;
-
-          // Send when we have enough text for a natural phrase
-          if (buffer.length >= FLUSH_THRESHOLD) {
-            ws.send(
-              JSON.stringify({
-                model_id: "sonic-3",
-                transcript: buffer,
-                context_id: contextId,
-                continue: true,
-                voice: { mode: "id", id: VOICE_ID },
-                output_format: {
-                  container: "raw",
-                  encoding: "pcm_s16le",
-                  sample_rate: 24000,
-                },
-                language: "en",
-              })
-            );
+        for await (const part of result.fullStream) {
+          if (part.type === "error") throw part.error;
+          if (part.type !== "text-delta") continue;
+          buffer += part.text;
+          if (buffer.length >= 60) {
+            ws.send(JSON.stringify(cartesiaPayload(buffer, { context_id: contextId, continue: true })));
             buffer = "";
           }
         }
 
-        // Send remaining text with continue=false to signal we're done
-        gptDone = true;
-        ws.send(
-          JSON.stringify({
-            model_id: "sonic-3",
-            transcript: buffer || " ",
-            context_id: contextId,
-            continue: false,
-            voice: { mode: "id", id: VOICE_ID },
-            output_format: {
-              container: "raw",
-              encoding: "pcm_s16le",
-              sample_rate: 24000,
-            },
-            language: "en",
-          })
-        );
+        // Remaining text with continue=false tells Cartesia we're done
+        ws.send(JSON.stringify(cartesiaPayload(buffer || " ", { context_id: contextId, continue: false })));
       } catch (err) {
-        console.error("GPT streaming error:", err);
-        ws.close();
-        reject(err);
+        finish(err);
       }
     });
   });
@@ -220,78 +220,90 @@ function streamGPTThroughCartesia(
 
 // ── Direct Cartesia SSE (for template text — no GPT needed) ─────────
 
-async function cartesiaSSEStream(
-  ttsText: string,
-  controller: ReadableStreamDefaultController<Uint8Array>
-): Promise<void> {
-  const sseResponse = await fetch(CARTESIA_SSE_URL, {
+async function cartesiaSSEStream(ttsText: string, push: Push, signal: AbortSignal): Promise<void> {
+  const res = await fetch(CARTESIA_SSE_URL, {
     method: "POST",
     headers: {
-      "Cartesia-Version": "2024-11-13",
+      "Cartesia-Version": CARTESIA_VERSION,
       Authorization: `Bearer ${CARTESIA_API_KEY}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      model_id: "sonic-3",
-      transcript: ttsText,
-      voice: { mode: "id", id: VOICE_ID },
-      output_format: {
-        container: "raw",
-        encoding: "pcm_s16le",
-        sample_rate: 24000,
-      },
-      language: "en",
-      generation_config: { speed: 1.0 },
-    }),
+    body: JSON.stringify(cartesiaPayload(ttsText, { generation_config: { speed: 1.0 } })),
+    signal,
   });
 
-  if (!sseResponse.ok || !sseResponse.body) {
-    const errorText = await sseResponse.text();
-    throw new Error(`Cartesia SSE error: ${sseResponse.status} ${errorText}`);
+  if (!res.ok || !res.body) {
+    throw new Error(`Cartesia SSE error: ${res.status} ${await res.text()}`);
   }
 
-  const sseReader = sseResponse.body.getReader();
-  const decoder = new TextDecoder();
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
 
   while (true) {
-    const { done, value } = await sseReader.read();
-    if (done) {
-      controller.close();
-      return;
-    }
+    const { done, value } = await reader.read();
+    if (done) return;
 
-    buffer += decoder.decode(value, { stream: true });
+    buffer += value;
     const lines = buffer.split("\n");
     buffer = lines.pop() || "";
 
     for (const line of lines) {
       const trimmed = line.trim();
-      if (!trimmed || !trimmed.startsWith("data:")) continue;
+      if (!trimmed.startsWith("data:")) continue;
 
+      let event;
       try {
-        const jsonStr = trimmed.slice(5).trim();
-        if (!jsonStr) continue;
-        const event = JSON.parse(jsonStr);
-
-        if (event.data) {
-          const binaryStr = atob(event.data);
-          const bytes = new Uint8Array(binaryStr.length);
-          for (let i = 0; i < binaryStr.length; i++) {
-            bytes[i] = binaryStr.charCodeAt(i);
-          }
-          controller.enqueue(bytes);
-        }
-
-        if (event.done) {
-          controller.close();
-          return;
-        }
+        event = JSON.parse(trimmed.slice(5));
       } catch {
-        // Skip malformed SSE events
+        continue; // skip malformed SSE events
+      }
+      if (event.data) push(Buffer.from(event.data, "base64"));
+      if (event.done) {
+        await reader.cancel();
+        return;
       }
     }
   }
+}
+
+// ── Text for the template modes ──────────────────────────────────────
+
+function templateText(body: TtsRequest): string {
+  const text = body.text ?? "";
+  switch (body.mode) {
+    case "question":
+      if (body.isFirstQuestion && body.userName) {
+        return `Hey ${body.userName}! Welcome to your practice session.<break time="300ms"/> Let's jump right in.<break time="300ms"/> ${text}`;
+      }
+      if (body.isFirstQuestion) {
+        return `Hey there! Let's see what you've got.<break time="300ms"/> Here's your first question.<break time="300ms"/> ${text}`;
+      }
+      return `Alright.<break time="200ms"/> Next one.<break time="300ms"/> ${text}`;
+    case "mock-warmup-intro":
+      return warmupIntroText(body.userName);
+    case "mock-warmup-followup":
+      return warmupFollowupText();
+    case "mock-warmup-to-question":
+      return warmupToQuestionText(body.question ?? "");
+    case "mock-transition":
+      return mockTransitionText(text, body.questionNumber || 2, body.totalQuestions || 5);
+    case "mock-closing": {
+      const name = body.userName ? ` ${body.userName}` : "";
+      return `Alright${name}, that was our last question.<break time="300ms"/> Thank you so much for your time today. It was really great chatting with you.<break time="300ms"/> We'll be in touch soon. Take care!`;
+    }
+    default:
+      return "";
+  }
+}
+
+function feedbackPrompt({ question, evaluation, userName }: TtsRequest): string {
+  return `Question was: "${question || "an interview question"}"
+Score: ${evaluation?.score ?? 0}/100
+Strengths: ${evaluation?.strengths?.join(", ") || "none noted"}
+Areas to improve: ${evaluation?.improvements?.join(", ") || "none noted"}
+${userName ? `Candidate name: ${userName}` : ""}
+
+Give your honest coaching feedback. Be real. Use <break/> tags naturally.`;
 }
 
 // ── Coaching system prompt (practice mode only) ──────────────────────
@@ -314,9 +326,17 @@ Rules:
 - Always start with <emotion value="calm"/>`;
 
 // ── Route handler ────────────────────────────────────────────────────
+// Errors before the first audio byte → non-2xx JSON. After that the
+// audio/pcm stream just ends early.
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await withAuth();
+    if (auth.error) return auth.error;
+
+    const limited = await rateLimit("tts", auth.userId);
+    if (limited) return limited;
+
     if (!CARTESIA_API_KEY) {
       return NextResponse.json(
         { error: "Cartesia API key not configured" },
@@ -324,94 +344,72 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const {
-      mode,
-      text,
-      evaluation,
-      question,
-      userName,
-      isFirstQuestion,
-      questionNumber,
-      totalQuestions,
-    } = await req.json();
+    const parsed = ttsSchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      return NextResponse.json(
+        { error: `Invalid ${issue.path.join(".") || "body"}: ${issue.message}` },
+        { status: 400 }
+      );
+    }
+    const body = parsed.data;
 
-    // ── Modes that need GPT → stream GPT into Cartesia WebSocket ────
-    if (mode === "feedback") {
-      const userPrompt = `Question was: "${question || "an interview question"}"
-Score: ${evaluation?.score ?? 0}/100
-Strengths: ${evaluation?.strengths?.join(", ") || "none noted"}
-Areas to improve: ${evaluation?.improvements?.join(", ") || "none noted"}
-${userName ? `Candidate name: ${userName}` : ""}
+    const ac = new AbortController();
+    let sentBytes = 0;
+    let markStarted: (started: boolean) => void = () => {};
+    const started = new Promise<boolean>((resolve) => (markStarted = resolve));
 
-Give your honest coaching feedback. Be real. Use <break/> tags naturally.`;
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const push: Push = (audio) => {
+          if (ac.signal.aborted) return;
+          controller.enqueue(audio);
+          sentBytes += audio.length;
+          markStarted(true);
+        };
 
-      const stream = new ReadableStream({
-        async start(controller) {
-          try {
-            await streamGPTThroughCartesia(COACHING_SYSTEM, userPrompt, controller);
-          } catch (err) {
-            console.error("GPT→Cartesia stream failed, falling back to SSE:", err);
-            // Fallback: generate text fully, then SSE
+        try {
+          if (body.mode !== "feedback") {
+            await cartesiaSSEStream(templateText(body), push, ac.signal);
+          } else {
+            const prompt = feedbackPrompt(body);
             try {
-              const { text: fallbackText } = await generateText({
-                model: openai("gpt-4o-mini"),
+              await streamGPTThroughCartesia(COACHING_SYSTEM, prompt, push, ac.signal);
+            } catch (err) {
+              // Mid-stream failure or client gone: just end the audio.
+              if (sentBytes > 0 || ac.signal.aborted) throw err;
+              console.error("GPT→Cartesia stream failed, falling back to SSE:", err);
+              const { text } = await generateText({
+                model: openai(OPENAI_MODEL),
                 system: COACHING_SYSTEM,
-                prompt: userPrompt,
+                prompt,
                 temperature: 0.6,
                 maxOutputTokens: 350,
+                abortSignal: ac.signal,
               });
-              await cartesiaSSEStream(
-                fallbackText || "Great effort. Keep practicing.",
-                controller
-              );
-            } catch {
-              controller.close();
+              await cartesiaSSEStream(text || "Great effort. Keep practicing.", push, ac.signal);
             }
           }
-        },
-      });
-
-      return new NextResponse(stream, {
-        headers: { "Content-Type": "audio/pcm", "Transfer-Encoding": "chunked" },
-      });
-    }
-
-    // ── Modes with pre-built text → direct Cartesia SSE (instant) ───
-    let ttsText: string;
-
-    if (mode === "question") {
-      if (isFirstQuestion && userName) {
-        ttsText = `Hey ${userName}! Welcome to your practice session.<break time="300ms"/> Let's jump right in.<break time="300ms"/> ${text}`;
-      } else if (isFirstQuestion) {
-        ttsText = `Hey there! Let's see what you've got.<break time="300ms"/> Here's your first question.<break time="300ms"/> ${text}`;
-      } else {
-        ttsText = `Alright.<break time="200ms"/> Next one.<break time="300ms"/> ${text}`;
-      }
-    } else if (mode === "mock-warmup-intro") {
-      ttsText = warmupIntroText(userName);
-    } else if (mode === "mock-warmup-followup") {
-      ttsText = warmupFollowupText();
-    } else if (mode === "mock-warmup-to-question") {
-      ttsText = warmupToQuestionText(question);
-    } else if (mode === "mock-transition") {
-      ttsText = mockTransitionText(text, questionNumber || 2, totalQuestions || 5);
-    } else if (mode === "mock-closing") {
-      const name = userName ? ` ${userName}` : "";
-      ttsText = `Alright${name}, that was our last question.<break time="300ms"/> Thank you so much for your time today. It was really great chatting with you.<break time="300ms"/> We'll be in touch soon. Take care!`;
-    } else {
-      return NextResponse.json({ error: "Invalid mode" }, { status: 400 });
-    }
-
-    const stream = new ReadableStream({
-      async start(controller) {
-        try {
-          await cartesiaSSEStream(ttsText, controller);
         } catch (err) {
-          console.error("Cartesia SSE error:", err);
-          controller.close();
+          if (!ac.signal.aborted) console.error("TTS stream error:", err);
         }
+
+        markStarted(false); // no-op if audio already started
+        try {
+          controller.close();
+        } catch {}
+      },
+      cancel() {
+        ac.abort(); // closes the Cartesia socket/fetch and stops GPT
       },
     });
+
+    if (!(await started)) {
+      return NextResponse.json(
+        { error: "Failed to generate voice audio" },
+        { status: 502 }
+      );
+    }
 
     return new NextResponse(stream, {
       headers: { "Content-Type": "audio/pcm", "Transfer-Encoding": "chunked" },

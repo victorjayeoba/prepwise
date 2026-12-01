@@ -1,5 +1,4 @@
-const SHEET_ID = "1j132huxYZse9qHrZvE12uZSATu_wyG-hRp5_1zAUpdY";
-const CSV_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=PM_Q`;
+import { parseCSV } from "./parse-csv";
 
 interface RawQuestion {
   category: string;
@@ -26,74 +25,33 @@ const difficultyMap: Record<string, string> = {
   hard: "advanced",
 };
 
-function parseCSVLine(line: string): string[] {
-  const fields: string[] = [];
-  let current = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === "," && !inQuotes) {
-      fields.push(current.trim());
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  fields.push(current.trim());
-  return fields;
-}
-
-export async function transformSheet(): Promise<RawQuestion[]> {
-  const response = await fetch(CSV_URL);
+export async function transformSheet(sheetId: string): Promise<RawQuestion[]> {
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&sheet=PM_Q`;
+  const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Failed to fetch sheet: ${response.status}`);
   }
 
-  const csv = await response.text();
-  const lines = csv.split("\n").filter((line) => line.trim());
-
-  if (lines.length < 2) return [];
-
-  // Skip header row
-  const dataLines = lines.slice(1);
-
+  // Skip header row. Columns: Question ID, Category, Question, Difficulty, Competency, Expected Keywords, Source
+  const rows = parseCSV(await response.text()).slice(1);
   const questions: RawQuestion[] = [];
 
-  for (const line of dataLines) {
-    const cols = parseCSVLine(line);
-
-    // Columns: Question ID, Category, Question, Difficulty, Competency, Expected Keywords, Source
-    const rawCategory = (cols[1] || "").toLowerCase().trim();
-    const questionText = (cols[2] || "").replace(/^"|"$/g, "").trim();
-    const rawDifficulty = (cols[3] || "").toLowerCase().trim();
-    const competency = (cols[4] || "").replace(/^"|"$/g, "").trim();
-    const rawKeywords = (cols[5] || "").replace(/^"|"$/g, "").trim();
-
+  for (const cols of rows) {
+    const [, rawCategory = "", questionText = "", rawDifficulty = "", competency = "", rawKeywords = ""] =
+      cols.map((c) => c.trim());
     if (!questionText) continue;
 
-    const category = categoryMap[rawCategory] || "product";
-    const difficulty = difficultyMap[rawDifficulty] || "intermediate";
-    const expectedKeywords = rawKeywords
-      .split(",")
-      .map((k) => k.trim())
-      .filter(Boolean);
-
     questions.push({
-      category,
-      difficulty,
+      category: categoryMap[rawCategory.toLowerCase()] || "product",
+      difficulty: difficultyMap[rawDifficulty.toLowerCase()] || "intermediate",
       competency,
       question: questionText,
       lookingFor: "",
       pointsToCover: [],
-      expectedKeywords,
+      expectedKeywords: rawKeywords
+        .split(",")
+        .map((k) => k.trim())
+        .filter(Boolean),
     });
   }
 

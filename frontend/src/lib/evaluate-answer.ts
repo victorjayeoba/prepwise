@@ -2,6 +2,9 @@ import { generateObject, streamObject } from "ai";
 import { openai } from "@ai-sdk/openai";
 import { z } from "zod";
 
+/** OpenAI model for evaluation, guidance and spoken coaching. */
+export const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
+
 // ── Schemas ──────────────────────────────────────────────────────────
 
 export const evaluationSchema = z.object({
@@ -99,21 +102,32 @@ export function keywordScore(
   transcript: string,
   expectedKeywords: string[]
 ): EvaluationResult {
+  // Nothing to match against: a neutral placeholder beats scoring every answer 0.
+  if (expectedKeywords.length === 0) {
+    return {
+      score: 50,
+      relevance: 13,
+      coverage: 13,
+      clarity: 12,
+      depth: 12,
+      strengths: [],
+      improvements: [
+        "Detailed AI feedback was unavailable for this answer, so it received a neutral placeholder score of 50.",
+      ],
+      sampleAnswer: "",
+    };
+  }
+
   const lower = transcript.toLowerCase();
   const matched = expectedKeywords.filter((k) =>
     lower.includes(k.toLowerCase())
   );
-  const score = Math.round(
-    (matched.length / Math.max(expectedKeywords.length, 1)) * 100
-  );
-
-  const ratio = matched.length / Math.max(expectedKeywords.length, 1);
-  const coverageSub = Math.round(ratio * 25);
+  const ratio = matched.length / expectedKeywords.length;
 
   return {
-    score,
+    score: Math.round(ratio * 100),
     relevance: Math.round(ratio * 20),
-    coverage: coverageSub,
+    coverage: Math.round(ratio * 25),
     clarity: 0,
     depth: 0,
     strengths:
@@ -122,6 +136,7 @@ export function keywordScore(
         : [],
     improvements: expectedKeywords
       .filter((k) => !lower.includes(k.toLowerCase()))
+      .slice(0, 5)
       .map((k) => `Consider addressing: ${k}`),
     sampleAnswer: "",
   };
@@ -163,9 +178,13 @@ const GUIDANCE_SYSTEM = `You are an expert interview coach. Given an interview q
 
 // ── Streaming evaluation (for the answer route) ─────────────────────
 
-export function streamEvaluateAnswer(input: EvaluationInput) {
+export function streamEvaluateAnswer(
+  input: EvaluationInput,
+  abortSignal?: AbortSignal
+) {
   return streamObject({
-    model: openai("gpt-4o-mini"),
+    model: openai(OPENAI_MODEL),
+    abortSignal,
     schema: evaluationSchema,
     system: EVALUATION_SYSTEM,
     prompt: `Interview Question: "${input.question}"
@@ -177,40 +196,6 @@ Candidate's Answer: "${input.transcript}"
 Evaluate this answer.`,
     temperature: 0.3,
   });
-}
-
-// ── Non-streaming evaluation (fallback) ──────────────────────────────
-
-export async function evaluateAnswer(
-  input: EvaluationInput
-): Promise<EvaluationResult> {
-  if (!process.env.OPENAI_API_KEY) {
-    return keywordScore(input.transcript, input.expectedKeywords);
-  }
-
-  try {
-    const { object } = await generateObject({
-      model: openai("gpt-4o-mini"),
-      schema: evaluationSchema,
-      system: EVALUATION_SYSTEM,
-      prompt: `Interview Question: "${input.question}"
-
-Expected topics/keywords to cover: ${input.expectedKeywords.join(", ")}
-
-Candidate's Answer: "${input.transcript}"
-
-Evaluate this answer.`,
-      temperature: 0.3,
-    });
-
-    return toEvaluationResult(object);
-  } catch (error) {
-    console.error(
-      "AI evaluation failed, falling back to keyword scoring:",
-      error
-    );
-    return keywordScore(input.transcript, input.expectedKeywords);
-  }
 }
 
 // ── Guidance generation ──────────────────────────────────────────────
@@ -226,7 +211,7 @@ export async function generateGuidance(
 
   try {
     const { object } = await generateObject({
-      model: openai("gpt-4o-mini"),
+      model: openai(OPENAI_MODEL),
       schema: guidanceSchema,
       system: GUIDANCE_SYSTEM,
       prompt: `Interview Question: "${question}"

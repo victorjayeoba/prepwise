@@ -3,7 +3,8 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { connectDB } from "@/lib/mongodb";
 import { User } from "@/lib/models/user";
-import { signToken, setAuthCookie } from "@/lib/auth";
+import { getJwtSecret, signToken, setAuthCookie } from "@/lib/auth";
+import { rateLimit, clientIp } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -16,17 +17,22 @@ const signupSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const parsed = signupSchema.safeParse(body);
+    const limited = await rateLimit("signup", clientIp(req));
+    if (limited) return limited;
+
+    const parsed = signupSchema.safeParse(await req.json().catch(() => null));
 
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.errors[0].message },
+        { error: parsed.error.issues[0].message },
         { status: 400 }
       );
     }
 
     const { firstName, lastName, email, password } = parsed.data;
+
+    // Throws if JWT_SECRET is missing — before we create a user who could never sign in.
+    getJwtSecret();
 
     await connectDB();
 
@@ -54,6 +60,13 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    // Unique index on email: two signups racing past the check above
+    if ((error as { code?: number })?.code === 11000) {
+      return NextResponse.json(
+        { error: "An account with this email already exists" },
+        { status: 409 }
+      );
+    }
     console.error("Signup error:", error);
     return NextResponse.json(
       { error: "Something went wrong. Please try again." },
