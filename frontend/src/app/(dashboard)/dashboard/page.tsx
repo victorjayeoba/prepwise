@@ -5,6 +5,9 @@ import Link from "next/link"
 import Image from "next/image"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { useAuthContext } from "@/context/auth-context"
+import { apiFetch } from "@/lib/client/api"
+import { scoreColor, timeAgo } from "@/lib/client/format"
 
 interface Stats {
   totalSessions: number
@@ -28,23 +31,8 @@ function formatTime(hours: number): string {
   return `${Math.round(hours)}hrs`
 }
 
-function timeAgo(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime()
-  const minutes = Math.floor(diff / 60000)
-  if (minutes < 60) return `${minutes}min ago`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.floor(hours / 24)
-  return `${days} day${days > 1 ? "s" : ""} ago`
-}
-
-function readinessColor(value: number): string {
-  if (value >= 70) return "text-green-600"
-  if (value >= 40) return "text-yellow-600"
-  return "text-red-600"
-}
-
 export default function Home() {
+  const { user } = useAuthContext()
   const [stats, setStats] = useState<Stats>({
     totalSessions: 0,
     totalPracticeTime: 0,
@@ -53,17 +41,19 @@ export default function Home() {
   })
   const [activity, setActivity] = useState<Activity[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
 
   const fetchDashboard = useCallback(async () => {
+    setLoading(true)
+    setLoadFailed(false)
     try {
-      const res = await fetch("/api/dashboard")
-      if (res.ok) {
-        const data = await res.json()
-        setStats(data.stats)
-        setActivity(data.recentActivity)
-      }
+      const res = await apiFetch("/api/dashboard")
+      if (!res.ok) throw new Error()
+      const data = await res.json()
+      setStats(data.stats)
+      setActivity(data.recentActivity)
     } catch {
-      // defaults stay at 0
+      setLoadFailed(true)
     } finally {
       setLoading(false)
     }
@@ -76,8 +66,8 @@ export default function Home() {
   const statCards = [
     { label: "Total sessions", value: String(stats.totalSessions) },
     { label: "Total practice time", value: formatTime(stats.totalPracticeTime) },
-    { label: "Technical Readiness", value: `${stats.technicalReadiness}%`, color: readinessColor(stats.technicalReadiness) },
-    { label: "Behavioural Readiness", value: `${stats.behaviouralReadiness}%`, color: readinessColor(stats.behaviouralReadiness) },
+    { label: "Technical Readiness", value: `${stats.technicalReadiness}%`, color: scoreColor(stats.technicalReadiness) },
+    { label: "Behavioural Readiness", value: `${stats.behaviouralReadiness}%`, color: scoreColor(stats.behaviouralReadiness) },
   ]
 
   return (
@@ -85,8 +75,10 @@ export default function Home() {
       <div className="w-full max-w-7xl mx-auto flex flex-col gap-6 md:gap-8">
         {/* Welcome */}
         <div>
-          <h1 className="text-4xl font-extrabold text-[var(--text-heading)]">Setup Your Mock Interview</h1>
-          <p className="text-[var(--text-body)] text-sm md:text-base mt-1">Customize your interview experience for better preparation</p>
+          <h1 className="text-4xl font-extrabold text-[var(--text-heading)]">
+            {user?.firstName ? `Welcome back, ${user.firstName}` : "Welcome back"}
+          </h1>
+          <p className="text-[var(--text-body)] text-sm md:text-base mt-1">Pick up where you left off, or start a new session</p>
           <hr className="mt-4 border-border" />
         </div>
 
@@ -100,7 +92,7 @@ export default function Home() {
               <Card key={stat.label}>
                 <CardContent className="pt-6">
                   <p className={`text-2xl font-bold ${stat.color || "text-[var(--text-heading)]"}`}>
-                    {loading ? "-" : stat.value}
+                    {loading || loadFailed ? "-" : stat.value}
                   </p>
                   <p className="text-sm text-[var(--text-body)] mt-1">{stat.label}</p>
                 </CardContent>
@@ -147,6 +139,11 @@ export default function Home() {
           <CardContent className="space-y-4">
             {loading ? (
               <p className="text-sm text-[var(--text-body)] py-4">Loading...</p>
+            ) : loadFailed ? (
+              <div role="alert" className="flex items-center gap-3 py-4">
+                <p className="text-sm text-[var(--btn-danger)]">Couldn&apos;t load your activity.</p>
+                <Button variant="outline" size="sm" onClick={fetchDashboard}>Retry</Button>
+              </div>
             ) : activity.length === 0 ? (
               <p className="text-sm text-[var(--text-body)] py-4">No activity yet. Start a mock interview or practice session to see your progress here.</p>
             ) : (

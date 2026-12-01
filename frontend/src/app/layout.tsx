@@ -23,6 +23,7 @@ const dmMono = DM_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://prepwise-prod.vercel.app"),
   title: "Prepwise",
   description:
     "Prepwise - AI-powered interview preparation platform. Practice mock interviews, get real-time feedback, and ace your next interview.",
@@ -37,9 +38,9 @@ export const metadata: Metadata = {
     type: "website",
     images: [
       {
-        url: "/image/favicon.png",
-        width: 512,
-        height: 512,
+        url: "/image/og.jpg",
+        width: 704,
+        height: 576,
         alt: "Prepwise",
       },
     ],
@@ -49,7 +50,7 @@ export const metadata: Metadata = {
     title: "Prepwise",
     description:
       "Prepwise - AI-powered interview preparation platform. Practice mock interviews, get real-time feedback, and ace your next interview.",
-    images: ["/image/favicon.png"],
+    images: ["/image/og.jpg"],
   },
 };
 

@@ -8,13 +8,7 @@ import { Home, LogOut } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { cn } from "@/lib/utils"
 import { useAuthContext } from "@/context/auth-context"
-
-const navItems = [
-  { icon: "home", label: "Home", href: "/dashboard" },
-  { icon: "/icons/pratice.svg", label: "Practice mode", href: "/practice" },
-  { icon: "/icons/video-sidebar.svg", label: "Mock Interview", href: "/mock-interview" },
-  { icon: "/icons/analytics.svg", label: "Analytics", href: "/analytics" },
-]
+import { navItems, isNavActive } from "@/lib/client/nav"
 
 export function Sidebar() {
   const [expanded, setExpanded] = useState(true)
@@ -48,6 +42,7 @@ export function Sidebar() {
         </AnimatePresence>
         <button
           onClick={() => setExpanded(!expanded)}
+          aria-expanded={expanded}
           className="flex items-center justify-center w-10 h-10 rounded-xl text-white/70 hover:text-white transition-colors"
         >
           <Image src="/icons/sidebar.svg" alt="Toggle sidebar" width={17} height={14} />
@@ -57,14 +52,14 @@ export function Sidebar() {
       {/* Nav */}
       <nav className="flex flex-col gap-1 flex-1 px-3">
         {navItems.map((item) => {
-          const isActive = item.href === "/dashboard"
-            ? pathname === "/dashboard"
-            : pathname.startsWith(item.href)
+          const isActive = isNavActive(pathname, item.href)
 
           return (
             <Link
               key={item.label}
               href={item.href}
+              aria-label={item.label}
+              aria-current={isActive ? "page" : undefined}
               className={cn(
                 "flex items-center gap-3 rounded-xl transition-colors",
                 expanded ? "h-11 px-3" : "h-12 w-12 justify-center mx-auto",
@@ -81,7 +76,7 @@ export function Sidebar() {
               ) : (
                 <Image
                   src={item.icon}
-                  alt={item.label}
+                  alt=""
                   width={20}
                   height={20}
                   className="shrink-0"
@@ -112,6 +107,7 @@ export function Sidebar() {
       <div className="px-3">
         <button
           onClick={handleSignOut}
+          aria-label="Sign out"
           className={cn(
             "flex items-center gap-3 rounded-xl text-white/50 hover:text-white transition-colors",
             expanded ? "h-11 px-3" : "h-12 w-12 justify-center mx-auto"

@@ -3,9 +3,9 @@
 import { useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthContext } from "@/context/auth-context";
+import { readError } from "@/lib/client/api";
 
 type AuthMode = "signup" | "signin";
-type Provider = "google" | "apple" | "microsoft";
 
 interface AuthState {
   loading: boolean;
@@ -26,19 +26,19 @@ interface SigninBody {
 }
 
 async function authRequest(endpoint: string, body: SignupBody | SigninBody) {
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  const data = await res.json();
-
-  if (!res.ok) {
-    throw new Error(data.error || "Something went wrong");
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Network error. Please try again.");
   }
-
-  return data;
+  if (!res.ok) {
+    throw new Error(await readError(res, "Something went wrong. Please try again."));
+  }
 }
 
 export function useAuth() {
@@ -106,17 +106,11 @@ export function useAuth() {
     [state.mode, router, refreshUser]
   );
 
-  const handleProviderClick = useCallback((provider: Provider) => {
-    // TODO: Implement OAuth provider authentication
-    alert(`${provider} login is not yet available`);
-  }, []);
-
   return {
     ...state,
     isSignUp: state.mode === "signup",
     setError,
     toggleMode,
     handleSubmit,
-    handleProviderClick,
   };
 }

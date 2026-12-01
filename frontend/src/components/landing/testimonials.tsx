@@ -39,12 +39,12 @@ export function Testimonials() {
               </div>
 
               {/* Quote */}
-              <p className="pb-6 text-[22px] leading-[33px] font-normal italic text-[#0A0A0A] [font-family:'Cormorant_Garamond',serif]">
+              <p className="pb-6 text-[22px] leading-[33px] font-normal italic text-[#0A0A0A] font-[family-name:var(--font-cormorant)]">
                 {`"${item.quote}"`}
               </p>
 
               {/* Author */}
-              <p className="text-[11px] font-light uppercase leading-[18px] text-[#888888] [font-family:'DM_Mono',monospace]">
+              <p className="text-[11px] font-light uppercase leading-[18px] text-[#888888] font-[family-name:var(--font-dm-mono)]">
                 {item.name} - {item.role}
               </p>
             </div>

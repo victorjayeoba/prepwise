@@ -6,6 +6,8 @@ interface SpeechRecognitionHook {
   transcript: string;
   isListening: boolean;
   isSupported: boolean;
+  /** User-facing message when the mic can't be used (permission denied, no mic, ...). */
+  error: string | null;
   start: () => void;
   stop: () => void;
   reset: () => void;
@@ -35,17 +37,38 @@ declare global {
   }
 }
 
+export function isSpeechRecognitionSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("SpeechRecognition" in window || "webkitSpeechRecognition" in window)
+  );
+}
+
+function errorText(code: string): string {
+  switch (code) {
+    case "not-allowed":
+    case "service-not-allowed":
+      return "Microphone access is blocked. Allow it in your browser's site settings, then reload the page.";
+    case "audio-capture":
+      return "No microphone was found. Check that one is connected.";
+    case "network":
+      return "Speech recognition lost its network connection.";
+    default:
+      return `Speech recognition stopped (${code}).`;
+  }
+}
+
 export function useSpeechRecognition(): SpeechRecognitionHook {
   const [transcript, setTranscript] = useState("");
   const [isListening, setIsListening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const finalTranscriptRef = useRef("");
+  // True while we want to be listening; recognition auto-restarts until stop() clears it.
   const shouldRestartRef = useRef(false);
 
-  const isSupported =
-    typeof window !== "undefined" &&
-    ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
+  const isSupported = isSpeechRecognitionSupported();
 
   useEffect(() => {
     if (!isSupported) return;
@@ -74,6 +97,7 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
     recognition.onerror = (event: { error: string }) => {
       if (event.error === "no-speech" || event.error === "aborted") return;
       console.error("Speech recognition error:", event.error);
+      setError(errorText(event.error));
       setIsListening(false);
       shouldRestartRef.current = false;
     };
@@ -100,21 +124,25 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
     };
   }, [isSupported]);
 
+  // start/stop are stable so callers can use them as effect dependencies.
   const start = useCallback(() => {
-    if (!recognitionRef.current || isListening) return;
+    const recognition = recognitionRef.current;
+    if (!recognition || shouldRestartRef.current) return;
+    shouldRestartRef.current = true;
+    setError(null);
     try {
-      shouldRestartRef.current = true;
-      recognitionRef.current.start();
+      recognition.start();
       setIsListening(true);
     } catch {
       // Already started
     }
-  }, [isListening]);
+  }, []);
 
   const stop = useCallback(() => {
-    if (!recognitionRef.current) return;
     shouldRestartRef.current = false;
-    recognitionRef.current.stop();
+    try {
+      recognitionRef.current?.stop();
+    } catch {}
     setIsListening(false);
   }, []);
 
@@ -123,5 +151,5 @@ export function useSpeechRecognition(): SpeechRecognitionHook {
     setTranscript("");
   }, []);
 
-  return { transcript, isListening, isSupported, start, stop, reset };
+  return { transcript, isListening, isSupported, error, start, stop, reset };
 }

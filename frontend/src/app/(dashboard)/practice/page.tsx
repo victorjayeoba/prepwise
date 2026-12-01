@@ -1,10 +1,12 @@
 "use client";
 
-import { useRef, useState, useCallback } from "react";
+import { useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { ActionBar } from "@/components/bottomButtons/buttonContainer";
-import { Upload, FileText, X, CircleCheckBig, Loader2 } from "lucide-react";
+import { ActionBar } from "@/components/ActionBar";
+import { ComingSoonBadge, CvUploadComingSoon } from "@/components/cv-upload-coming-soon";
+import { CircleCheckBig } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { readError } from "@/lib/client/api";
 
 const categories = [
   {
@@ -31,6 +33,7 @@ const categories = [
     id: "custom",
     title: "Custom",
     description: "Import questions from Job boards",
+    comingSoon: true,
   },
 ];
 
@@ -69,25 +72,13 @@ export default function PracticePage() {
     null,
   );
   const [questionCount, setQuestionCount] = useState<number>(5);
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const [dragActive, setDragActive] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const toggleCategory = useCallback((id: string) => {
     setSelectedCategories((prev) =>
       prev.includes(id) ? prev.filter((c) => c !== id) : [...prev, id],
     );
-  }, []);
-
-  const handleFile = useCallback((file: File) => {
-    setUploadedFile(file);
-  }, []);
-
-  const removeFile = useCallback(() => {
-    setUploadedFile(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
   }, []);
 
   const handleStartPractice = useCallback(async () => {
@@ -98,16 +89,16 @@ export default function PracticePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          categories: selectedCategories.filter((c) => c !== "custom"),
+          categories: selectedCategories,
           difficulty: selectedDifficulty,
           questionCount,
         }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        setStartError(data.error || "Failed to start session");
+        setStartError(await readError(res, "Failed to start session"));
         return;
       }
+      const data = await res.json();
       router.push(`/practice/${data.sessionId}`);
     } catch {
       setStartError("Something went wrong. Please try again.");
@@ -173,11 +164,15 @@ export default function PracticePage() {
                     <button
                       key={cat.id}
                       onClick={() => toggleCategory(cat.id)}
+                      disabled={cat.comingSoon}
+                      aria-pressed={isSelected}
                       className={cn(
                         "relative flex flex-col p-4 rounded-lg border-2 text-left transition-colors",
-                        isSelected
-                          ? "border-[var(--btn-primary)] bg-[var(--btn-primary-light)]"
-                          : "border-border hover:border-[var(--text-body)]",
+                        cat.comingSoon
+                          ? "border-border opacity-50 cursor-not-allowed"
+                          : isSelected
+                            ? "border-[var(--btn-primary)] bg-[var(--btn-primary-light)]"
+                            : "border-border hover:border-[var(--text-body)]",
                       )}
                     >
                       {isSelected && (
@@ -186,8 +181,9 @@ export default function PracticePage() {
                           className="absolute top-3 right-3 text-[var(--btn-primary)]"
                         />
                       )}
-                      <p className="font-semibold text-sm text-[var(--text-heading)]">
+                      <p className="font-semibold text-sm text-[var(--text-heading)] flex items-center gap-2">
                         {cat.title}
+                        {cat.comingSoon && <ComingSoonBadge />}
                       </p>
                       <p className="text-sm text-[var(--text-body)] mt-0.5">
                         {cat.description}
@@ -278,84 +274,7 @@ export default function PracticePage() {
                 </div>
               </div>
 
-              {/* Upload CV */}
-              <div>
-                <h2 className="text-lg font-bold text-[var(--text-heading)]">
-                  Upload Your CV{" "}
-                  <span className="text-[var(--text-body)] text-sm font-normal">
-                    (Optional)
-                  </span>
-                </h2>
-                <p className="text-[var(--text-body)] text-sm mt-1">
-                  Upload your CV to get more personalized practice questions
-                  based on your experience.
-                </p>
-
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".pdf,.doc,.docx"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handleFile(file);
-                  }}
-                />
-
-                {uploadedFile ? (
-                  <div className="mt-4 flex items-center gap-3 rounded-lg border border-border p-4">
-                    <div className="w-10 h-10 rounded-lg bg-[var(--bg-muted)] flex items-center justify-center shrink-0">
-                      <FileText
-                        size={20}
-                        className="text-[var(--btn-primary)]"
-                      />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-[var(--text-heading)] truncate">
-                        {uploadedFile.name}
-                      </p>
-                      <p className="text-xs text-[var(--text-body)]">
-                        {(uploadedFile.size / 1024).toFixed(1)} KB
-                      </p>
-                    </div>
-                    <button
-                      onClick={removeFile}
-                      className="p-1 rounded hover:bg-[var(--bg-muted)] text-[var(--text-body)] transition-colors"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                ) : (
-                  <div
-                    onClick={() => fileInputRef.current?.click()}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragActive(true);
-                    }}
-                    onDragLeave={() => setDragActive(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDragActive(false);
-                      const file = e.dataTransfer.files?.[0];
-                      if (file) handleFile(file);
-                    }}
-                    className={cn(
-                      "mt-4 flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed py-10 px-6 cursor-pointer transition-colors",
-                      dragActive
-                        ? "border-[var(--btn-primary)] bg-[var(--btn-primary-light)]"
-                        : "border-border hover:border-[var(--btn-primary)]",
-                    )}
-                  >
-                    <Upload size={24} className="text-[var(--text-body)]" />
-                    <p className="text-sm text-[var(--text-body)]">
-                      <span className="text-[var(--btn-primary)] font-medium">
-                        Click to upload
-                      </span>{" "}
-                      or drag and drop
-                    </p>
-                  </div>
-                )}
-              </div>
+              <CvUploadComingSoon />
             </>
           )}
 

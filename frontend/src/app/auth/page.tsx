@@ -1,53 +1,41 @@
 "use client";
 
-import Image from "next/image";
-import avatar from "../../../public/images/default.jpg";
-import AuthForm from "@/components/form/Signupform.Component";
+import AuthForm from "@/components/form/AuthForm";
 import { useAuth } from "@/hooks/useAuth";
 
+const highlights = [
+  "Answer real interview questions out loud",
+  "Get a score and specific feedback on every answer",
+  "Rehearse with Linda, your AI interviewer, before it counts",
+];
+
 export default function AuthPage() {
-  const {
-    isSignUp,
-    loading,
-    error,
-    handleSubmit,
-    toggleMode,
-    handleProviderClick,
-  } = useAuth();
+  const { isSignUp, loading, error, handleSubmit, toggleMode } = useAuth();
 
   return (
     <div className="flex min-h-screen w-full flex-col bg-white lg:flex-row overflow-hidden">
-      {/* Testimonial Section */}
+      {/* Product pitch */}
       <div className="hidden min-h-screen lg:flex lg:w-1/2 items-center justify-center bg-[var(--testimonial)] px-8 text-white">
         <div className="relative w-full max-w-[516px] border border-white/20 bg-white/10 p-8 backdrop-blur-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.6)] rounded-3xl xl:max-w-[480px] xl:p-[32px]">
           <div className="pointer-events-none absolute inset-0 rounded-3xl bg-gradient-to-br from-white/20 via-transparent to-transparent opacity-30" />
 
-          <div className="flex flex-col gap-[42px] xl:gap-[36px]">
+          <div className="flex flex-col gap-[32px] xl:gap-[28px]">
             <p className="text-body-large xl:text-base text-white/90">
-              I used to just scroll through generic question lists and hope for
-              the best. Prepwise changed that by giving me actual structure. The
-              AI-powered feedback pointed out exactly when my answers missed the
-              mark, helping me land a Senior Dev role.
+              Stop scrolling through generic question lists and hoping for the
+              best. Prepwise gives your practice structure, and AI-powered
+              feedback that shows exactly where an answer missed the mark.
             </p>
 
-            <div className="flex items-center gap-[16px] xl:gap-[14px]">
-              <div className="w-[60px] h-[60px] rounded-full overflow-hidden border border-white/30">
-                <Image
-                  src={avatar}
-                  alt="Sarah Igbinosa"
-                  className="rounded-full"
-                />
-              </div>
+            <ul className="flex flex-col gap-3">
+              {highlights.map((item) => (
+                <li key={item} className="flex items-start gap-3 text-sm text-white/90">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-white" aria-hidden="true" />
+                  {item}
+                </li>
+              ))}
+            </ul>
 
-              <div className="flex flex-col">
-                <span className="font-bold text-heading-sm">
-                  Sarah Igbinosa
-                </span>
-                <span className="text-body-large">
-                  Senior Software Engineer
-                </span>
-              </div>
-            </div>
+            <span className="font-bold text-heading-sm">Prepwise</span>
           </div>
         </div>
       </div>
@@ -73,15 +61,7 @@ export default function AuthPage() {
               error={error}
               onSubmit={handleSubmit}
               onToggleMode={toggleMode}
-              onProviderClick={handleProviderClick}
             />
-          </div>
-
-          <div className="mt-5 w-full max-w-[400px]">
-            <p className="text-center text-[11px] leading-4 text-[var(--text-header-light-color)] sm:text-xs">
-              By creating an account you agree with our Terms of Service and our
-              Privacy Policy.
-            </p>
           </div>
         </div>
       </div>

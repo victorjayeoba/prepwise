@@ -7,6 +7,8 @@ import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { apiFetch } from "@/lib/client/api"
+import { scoreColor, timeAgo } from "@/lib/client/format"
 
 interface SessionItem {
   id: string
@@ -27,37 +29,21 @@ interface SessionsResponse {
   totalPages: number
 }
 
-function timeAgo(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime()
-  const minutes = Math.floor(diff / 60000)
-  if (minutes < 60) return `${minutes}min ago`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.floor(hours / 24)
-  return `${days} day${days > 1 ? "s" : ""} ago`
-}
-
-function scoreColor(score: number): string {
-  if (score >= 70) return "text-green-600"
-  if (score >= 40) return "text-yellow-600"
-  return "text-red-600"
-}
-
 export default function AnalyticsPage() {
   const [data, setData] = useState<SessionsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(1)
+  const [loadFailed, setLoadFailed] = useState(false)
 
   const fetchSessions = useCallback(async (pageNum: number) => {
     setLoading(true)
+    setLoadFailed(false)
     try {
-      const res = await fetch(`/api/sessions?page=${pageNum}`)
-      if (res.ok) {
-        const json = await res.json()
-        setData(json)
-      }
+      const res = await apiFetch(`/api/sessions?page=${pageNum}`)
+      if (!res.ok) throw new Error()
+      setData(await res.json())
     } catch {
-      // ignore
+      setLoadFailed(true)
     } finally {
       setLoading(false)
     }
@@ -93,6 +79,11 @@ export default function AnalyticsPage() {
             {loading && !data ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 size={24} className="animate-spin text-[var(--btn-primary)]" />
+              </div>
+            ) : loadFailed ? (
+              <div role="alert" className="flex flex-col items-center gap-3 py-12">
+                <p className="text-sm text-[var(--btn-danger)]">Couldn&apos;t load your sessions.</p>
+                <Button variant="outline" size="sm" onClick={() => fetchSessions(page)}>Retry</Button>
               </div>
             ) : !data || data.items.length === 0 ? (
               <p className="text-sm text-[var(--text-body)] py-12 text-center">
@@ -151,6 +142,7 @@ export default function AnalyticsPage() {
                       size="sm"
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
                       disabled={page === 1 || loading}
+                      aria-label="Previous page"
                     >
                       <ChevronLeft size={16} />
                     </Button>
@@ -160,6 +152,8 @@ export default function AnalyticsPage() {
                         key={p}
                         onClick={() => setPage(p)}
                         disabled={loading}
+                        aria-label={`Page ${p}`}
+                        aria-current={p === page ? "page" : undefined}
                         className={cn(
                           "w-9 h-9 rounded-md text-sm font-medium transition-colors",
                           p === page
@@ -176,6 +170,7 @@ export default function AnalyticsPage() {
                       size="sm"
                       onClick={() => setPage((p) => Math.min(data.totalPages, p + 1))}
                       disabled={page === data.totalPages || loading}
+                      aria-label="Next page"
                     >
                       <ChevronRight size={16} />
                     </Button>

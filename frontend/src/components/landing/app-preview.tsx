@@ -3,14 +3,8 @@
 import { useState, useEffect } from "react"
 import Image from "next/image"
 import { SectionLabel } from "./section-label"
-import { Home, LogOut, Mic, PhoneOff, CheckCircle2, AlertCircle } from "lucide-react"
-
-const navItems = [
-  { icon: "home", label: "Home", active: false },
-  { icon: "/icons/pratice.svg", label: "Practice mode", active: false },
-  { icon: "/icons/video-sidebar.svg", label: "Mock Interview", active: false },
-  { icon: "/icons/analytics.svg", label: "Analytics", active: false },
-]
+import { Home, LogOut, Mic, PhoneOff, CheckCircle2, AlertCircle, Pause, Play } from "lucide-react"
+import { navItems } from "@/lib/client/nav"
 
 type Scene = "dashboard" | "mock" | "practice" | "analysis"
 const scenes: Scene[] = ["dashboard", "mock", "practice", "analysis"]
@@ -19,8 +13,8 @@ const SCENE_DURATION = 5000
 function DashboardScene() {
   return (
     <div className="flex-1 bg-white p-4 md:p-8 overflow-hidden animate-[fadeIn_0.5s_ease-out]">
-      <h2 className="text-base md:text-xl font-bold text-[var(--text-heading)]">Setup Your Mock Interview</h2>
-      <p className="text-[10px] md:text-xs text-[var(--text-body)] mt-1">Customize your interview experience for better preparation</p>
+      <h2 className="text-base md:text-xl font-bold text-[var(--text-heading)]">Welcome back</h2>
+      <p className="text-[10px] md:text-xs text-[var(--text-body)] mt-1">Pick up where you left off, or start a new session</p>
       <div className="h-px bg-gray-100 mt-3 md:mt-4 mb-4 md:mb-6" />
 
       <p className="text-xs md:text-sm font-semibold text-[var(--text-heading)]">Overview</p>
@@ -332,14 +326,16 @@ function AnalysisScene() {
 
 export function AppPreview() {
   const [sceneIndex, setSceneIndex] = useState(0)
+  const [paused, setPaused] = useState(false)
   const currentScene = scenes[sceneIndex]
 
   useEffect(() => {
+    if (paused) return
     const interval = setInterval(() => {
       setSceneIndex((prev) => (prev + 1) % scenes.length)
     }, SCENE_DURATION)
     return () => clearInterval(interval)
-  }, [])
+  }, [paused])
 
   const activeNav = currentScene === "dashboard" ? "Home"
     : currentScene === "practice" || currentScene === "analysis" ? "Practice mode"
@@ -383,7 +379,7 @@ export function AppPreview() {
                       {item.icon === "home" ? (
                         <Home size={16} className="shrink-0" />
                       ) : (
-                        <Image src={item.icon} alt={item.label} width={16} height={16} className="shrink-0" />
+                        <Image src={item.icon} alt="" width={16} height={16} className="shrink-0" />
                       )}
                       <span>{item.label}</span>
                     </div>
@@ -407,10 +403,19 @@ export function AppPreview() {
 
         {/* Progress dots - outside the frame */}
         <div className="flex items-center justify-center gap-2 mt-6">
+          <button
+            onClick={() => setPaused((p) => !p)}
+            aria-label={paused ? "Play preview" : "Pause preview"}
+            className="mr-2 text-gray-400 hover:text-[var(--landing-black)] transition-colors"
+          >
+            {paused ? <Play size={14} /> : <Pause size={14} />}
+          </button>
           {scenes.map((scene, i) => (
             <button
               key={scene}
               onClick={() => setSceneIndex(i)}
+              aria-label={`Show ${scene} preview`}
+              aria-current={i === sceneIndex ? "true" : undefined}
               className={`h-1.5 rounded-full transition-all duration-300 ${
                 i === sceneIndex ? "w-6 bg-[var(--landing-black)]" : "w-1.5 bg-gray-300"
               }`}

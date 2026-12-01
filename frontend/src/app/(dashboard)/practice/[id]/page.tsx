@@ -8,41 +8,34 @@ import { ChevronDown, ChevronUp, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useSpeechRecognition } from "@/hooks/useSpeechRecognition"
 import { useStreamingAudio } from "@/hooks/useStreamingAudio"
-
-interface QuestionData {
-  id: string
-  text: string
-  category: string
-  competency: string
-  lookingFor: string
-  pointsToCover: string[]
-}
-
-interface Progress {
-  current: number
-  total: number
-}
-
-interface Evaluation {
-  score?: number
-  relevance?: number
-  coverage?: number
-  clarity?: number
-  depth?: number
-  strengths?: string[]
-  improvements?: string[]
-  sampleAnswer?: string
-}
+import {
+  ApiError,
+  apiFetch,
+  errorMessage,
+  fetchCurrent,
+  readError,
+  submitAnswer,
+  type Evaluation,
+  type Progress,
+  type QuestionData,
+} from "@/lib/client/api"
+import { scoreColor } from "@/lib/client/format"
 
 type SessionPhase =
   | "loading"
   | "speaking-question"
   | "answering"
-  | "submitting"
+  | "submitting" // evaluation is streaming in; feedback card fills progressively
   | "speaking-feedback"
   | "feedback"
   | "ended"
   | "error"
+
+/** Partial evaluations arrive without a total; show the sum of the sub-scores so far. */
+function withRunningScore(partial: Evaluation): Evaluation {
+  const sum = (partial.relevance ?? 0) + (partial.coverage ?? 0) + (partial.clarity ?? 0) + (partial.depth ?? 0)
+  return sum ? { ...partial, score: Math.min(100, sum) } : partial
+}
 
 export default function PracticeSessionPage() {
   const router = useRouter()
@@ -51,99 +44,97 @@ export default function PracticeSessionPage() {
 
   const [phase, setPhase] = useState<SessionPhase>("loading")
   const [question, setQuestion] = useState<QuestionData | null>(null)
+  const [questionIndex, setQuestionIndex] = useState<number | null>(null)
   const [progress, setProgress] = useState<Progress>({ current: 1, total: 5 })
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null)
   const [userName, setUserName] = useState("")
   const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
+  const [endError, setEndError] = useState("")
   const [transcriptOpen, setTranscriptOpen] = useState(true)
   const [isMuted, setIsMuted] = useState(false)
   const [isEnding, setIsEnding] = useState(false)
-
-  const { transcript, isListening, isSupported, start, stop, reset } = useSpeechRecognition()
-  const { play, stop: stopAudio, isSpeaking } = useStreamingAudio()
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const [manualTranscript, setManualTranscript] = useState("")
 
-  const currentTranscript = isSupported ? transcript : manualTranscript
+  const {
+    transcript,
+    isListening,
+    isSupported,
+    error: speechError,
+    start,
+    stop,
+    reset,
+  } = useSpeechRecognition()
+  const { play, stop: stopAudio, unblock: unblockAudio, isSpeaking, isBlocked: isAudioBlocked } = useStreamingAudio()
 
-  // Speak the question aloud via streaming TTS
-  const speakQuestion = useCallback(async (questionText: string, name: string, isFirst: boolean) => {
-    setPhase("speaking-question")
-    try {
-      await play("/api/tts", { mode: "question", text: questionText, userName: name, isFirstQuestion: isFirst })
-    } catch {
-      // Audio failed — continue to answering phase silently
-    }
-    setPhase("answering")
+  // In-flight question load / answer stream; aborted when superseded or on unmount.
+  const loadAbortRef = useRef<AbortController | null>(null)
+  const answerAbortRef = useRef<AbortController | null>(null)
+
+  // Type instead of speaking when the browser has no speech recognition or the mic failed.
+  const isTyping = !isSupported || !!speechError
+  const currentTranscript = isTyping ? manualTranscript : transcript
+
+  // Linda speaks via streaming TTS; a failure (e.g. rate limit) is shown, never blocks the session.
+  const speak = useCallback(async (body: Record<string, unknown>) => {
+    const err = await play("/api/tts", body)
+    setNotice(err ?? "")
   }, [play])
 
-  // Speak feedback via streaming TTS
-  const speakFeedback = useCallback(async (eval_: Evaluation, questionText: string, name: string) => {
-    try {
-      await play("/api/tts", { mode: "feedback", evaluation: eval_, question: questionText, userName: name })
-    } catch {
-      // Audio failed — keep showing text feedback
-    }
-  }, [play])
+  const loadQuestion = useCallback(async () => {
+    loadAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadAbortRef.current = controller
+    const { signal } = controller
 
-  // Fetch current question
-  const fetchQuestion = useCallback(async () => {
+    setPhase("loading")
     try {
-      setPhase("loading")
-      const res = await fetch(`/api/interview/${sessionId}/current`)
-      const data = await res.json()
-
-      if (!res.ok) {
-        if (data.status === "completed" || data.status === "abandoned") {
-          router.replace(`/practice/${sessionId}/results`)
-          return
-        }
-        setError(data.error || "Failed to load question")
-        setPhase("error")
+      const data = await fetchCurrent(sessionId, signal)
+      if (signal.aborted) return
+      if (!data) {
+        router.replace(`/practice/${sessionId}/results`)
         return
       }
 
       setQuestion(data.question)
+      setQuestionIndex(data.questionIndex)
       setProgress(data.progress)
-      if (data.userName) setUserName(data.userName)
+      setUserName(data.userName ?? "")
       setEvaluation(null)
       reset()
       setManualTranscript("")
 
       // Linda reads the question aloud
-      speakQuestion(data.question.text, data.userName || "", data.progress.current === 1)
-    } catch {
-      setError("Failed to connect to server")
+      setPhase("speaking-question")
+      await speak({
+        mode: "question",
+        text: data.question.text,
+        userName: data.userName ?? "",
+        isFirstQuestion: data.progress.current === 1,
+      })
+      if (!signal.aborted) setPhase((p) => (p === "speaking-question" ? "answering" : p))
+    } catch (err) {
+      if (signal.aborted) return
+      setError(errorMessage(err, "Failed to connect to server"))
       setPhase("error")
     }
-  }, [sessionId, router, reset, speakQuestion])
+  }, [sessionId, router, reset, speak])
 
   useEffect(() => {
-    fetchQuestion()
-  }, [fetchQuestion])
-
-  // Auto-start listening when entering answering phase
-  useEffect(() => {
-    if (phase === "answering" && isSupported && !isMuted) {
-      start()
-    }
+    loadQuestion()
     return () => {
-      if (isListening) stop()
+      loadAbortRef.current?.abort()
+      answerAbortRef.current?.abort()
+      stopAudio()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, isSupported])
+  }, [loadQuestion, stopAudio])
 
-  const toggleMute = useCallback(() => {
-    setIsMuted((prev) => {
-      const next = !prev
-      if (next) {
-        stop()
-      } else if (phase === "answering" && isSupported) {
-        start()
-      }
-      return next
-    })
-  }, [stop, start, phase, isSupported])
+  // Listen while answering, unless muted
+  useEffect(() => {
+    if (phase !== "answering" || isMuted) return
+    start()
+    return stop
+  }, [phase, isMuted, start, stop])
 
   const handleSkipAudio = useCallback(() => {
     stopAudio()
@@ -154,132 +145,75 @@ export default function PracticeSessionPage() {
 
   const handleSubmitAnswer = useCallback(async () => {
     const text = currentTranscript.trim()
-    if (!text) return
+    if (!text || questionIndex === null) return
 
-    if (isListening) stop()
+    stop()
     setPhase("submitting")
+    setEvaluation(null)
+
+    answerAbortRef.current?.abort()
+    const controller = new AbortController()
+    answerAbortRef.current = controller
+    const { signal } = controller
 
     try {
-      const res = await fetch(`/api/interview/${sessionId}/answer`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transcript: text }),
+      const result = await submitAnswer(sessionId, text, questionIndex, {
+        signal,
+        onPartial: (partial) => {
+          if (!signal.aborted) setEvaluation(withRunningScore(partial))
+        },
       })
+      if (signal.aborted) return
 
-      if (!res.ok) {
-        const data = await res.json()
-        setError(data.error || "Failed to submit answer")
-        setPhase("error")
+      setEvaluation(result.evaluation)
+      setProgress(result.progress)
+      // "Next Question" only appears from here on, after the terminal "done" line
+      setPhase(result.nextStatus === "completed" ? "ended" : "speaking-feedback")
+
+      // Linda gives spoken feedback
+      await speak({ mode: "feedback", evaluation: result.evaluation, question: question?.text ?? "", userName })
+      if (!signal.aborted) setPhase((p) => (p === "speaking-feedback" ? "feedback" : p))
+    } catch (err) {
+      if (signal.aborted) return
+      if (err instanceof ApiError && err.status === 409) {
+        // Already answered or the session moved on: reload from the server's current state
+        loadQuestion()
         return
       }
-
-      const contentType = res.headers.get("Content-Type") || ""
-
-      // Handle streaming NDJSON response (Vercel AI SDK path)
-      if (contentType.includes("ndjson") && res.body) {
-        const reader = res.body.getReader()
-        const decoder = new TextDecoder()
-        let buffer = ""
-        let finalData: { evaluation: Evaluation; nextStatus: string; progress: Progress } | null = null
-
-        setPhase("speaking-feedback") // show feedback card early
-
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-
-          buffer += decoder.decode(value, { stream: true })
-          const lines = buffer.split("\n")
-          buffer = lines.pop() || ""
-
-          for (const line of lines) {
-            if (!line.trim()) continue
-            const msg = JSON.parse(line)
-
-            if (msg.type === "partial" && msg.data) {
-              // Progressively update evaluation as fields stream in
-              // Compute score from sub-scores as they arrive
-              const merged = { ...msg.data }
-              const r = merged.relevance ?? 0
-              const cov = merged.coverage ?? 0
-              const cl = merged.clarity ?? 0
-              const d = merged.depth ?? 0
-              if (r || cov || cl || d) {
-                merged.score = Math.min(100, r + cov + cl + d)
-              }
-              setEvaluation((prev) => ({ ...prev, ...merged }))
-            } else if (msg.type === "done" && msg.data) {
-              finalData = msg.data
-              setEvaluation(msg.data.evaluation)
-              setProgress(msg.data.progress)
-            }
-          }
-        }
-
-        if (finalData) {
-          if (finalData.nextStatus === "completed") {
-            setPhase("ended")
-          }
-
-          // Linda gives spoken feedback after streaming completes
-          speakFeedback(finalData.evaluation, question?.text || "", userName).then(() => {
-            setPhase((prev) =>
-              prev === "speaking-feedback" ? "feedback" : prev
-            )
-          })
-        }
-      } else {
-        // Fallback: non-streaming JSON response (keyword scoring path)
-        const data = await res.json()
-        setEvaluation(data.evaluation)
-        setProgress(data.progress)
-
-        if (data.nextStatus === "completed") {
-          setPhase("ended")
-        } else {
-          setPhase("speaking-feedback")
-        }
-
-        if (data.evaluation) {
-          speakFeedback(data.evaluation, question?.text || "", userName).then(() => {
-            setPhase((prev) =>
-              prev === "speaking-feedback" ? "feedback" : prev
-            )
-          })
-        }
-      }
-    } catch {
-      setError("Failed to submit answer")
+      // Retry reloads /current: after an error line the answer may have been recorded anyway
+      setError(errorMessage(err, "Failed to submit answer"))
       setPhase("error")
     }
-  }, [currentTranscript, sessionId, isListening, stop, speakFeedback, question, userName])
+  }, [currentTranscript, questionIndex, sessionId, stop, speak, question, userName, loadQuestion])
 
   const handleNextQuestion = useCallback(() => {
+    answerAbortRef.current?.abort()
     stopAudio()
-    fetchQuestion()
-  }, [fetchQuestion, stopAudio])
+    loadQuestion()
+  }, [loadQuestion, stopAudio])
 
   const handleEndSession = useCallback(async () => {
+    answerAbortRef.current?.abort()
     stopAudio()
-    if (isListening) stop()
+    stop()
     setIsEnding(true)
+    setEndError("")
 
     try {
-      const res = await fetch(`/api/interview/${sessionId}/end`, {
+      const res = await apiFetch(`/api/interview/${sessionId}/end`, {
         method: "POST",
       })
       if (!res.ok) {
-        const data = await res.json()
-        setError(data.error || "Failed to end session")
+        setEndError(await readError(res, "Failed to end session"))
         setIsEnding(false)
         return
       }
       router.push(`/practice/${sessionId}/results`)
     } catch {
-      setError("Failed to end session")
+      setEndError("Failed to end session. Check your connection and try again.")
       setIsEnding(false)
     }
-  }, [sessionId, router, isListening, stop, stopAudio])
+  }, [sessionId, router, stop, stopAudio])
 
   const progressPercent = (progress.current / progress.total) * 100
 
@@ -299,11 +233,13 @@ export default function PracticeSessionPage() {
       ) : (
         <p className="text-sm text-[var(--text-body)] italic">
           {phase === "answering"
-            ? isSupported
-              ? isListening
-                ? "Listening... start speaking your answer"
-                : "Microphone is muted. Unmute to start recording."
-              : "Speech recognition not supported. Type your answer below."
+            ? !isSupported
+              ? "Speech recognition isn't supported in this browser. Type your answer below."
+              : speechError
+                ? `${speechError} You can type your answer below.`
+                : isMuted
+                  ? "Microphone is muted. Unmute to start recording."
+                  : "Listening... start speaking your answer"
             : phase === "speaking-question"
               ? "Linda is asking the question..."
               : ""}
@@ -328,7 +264,7 @@ export default function PracticeSessionPage() {
       <div className="flex flex-col h-[100svh] items-center justify-center gap-4">
         <p className="text-sm text-[var(--btn-danger)]">{error}</p>
         <Button
-          onClick={() => { setPhase("loading"); fetchQuestion() }}
+          onClick={loadQuestion}
           className="bg-[var(--btn-primary)] text-white"
         >
           Retry
@@ -418,6 +354,15 @@ export default function PracticeSessionPage() {
                       Skip
                     </button>
                   )}
+                  {/* Autoplay was blocked (e.g. after a refresh) — one tap resumes it */}
+                  {isAudioBlocked && (
+                    <button
+                      onClick={unblockAudio}
+                      className="absolute inset-0 flex items-center justify-center bg-black/60 text-white text-sm font-medium"
+                    >
+                      Tap to hear Linda
+                    </button>
+                  )}
                 </div>
                 <div className="relative aspect-video bg-gradient-to-br from-[var(--btn-danger)] to-[var(--btn-primary)] rounded-lg overflow-hidden">
                   <div className="absolute bottom-2 left-2 bg-black/50 text-white text-xs px-2 py-1 rounded">
@@ -428,7 +373,9 @@ export default function PracticeSessionPage() {
 
               <div className="flex items-center justify-center gap-6">
                 <button
-                  onClick={toggleMute}
+                  onClick={() => setIsMuted((m) => !m)}
+                  aria-label="Mute microphone"
+                  aria-pressed={isMuted}
                   className="flex flex-col items-center gap-[1px]"
                 >
                   <div className="relative w-10 h-10 rounded-full flex items-center justify-center">
@@ -470,12 +417,19 @@ export default function PracticeSessionPage() {
                   {isEnding ? <Loader2 size={16} className="animate-spin" /> : "End"}
                 </Button>
               </div>
+              {endError && (
+                <p role="alert" className="text-sm text-center text-[var(--btn-danger)]">{endError}</p>
+              )}
+              {notice && (
+                <p role="status" className="text-xs text-center text-[var(--text-body)]">{notice}</p>
+              )}
             </div>
 
             {/* Desktop transcript — content-sized, shrinks & scrolls if needed */}
             <div className="hidden lg:flex flex-col shrink min-h-0 border border-border rounded-lg">
               <button
                 onClick={() => setTranscriptOpen((prev) => !prev)}
+                aria-expanded={transcriptOpen}
                 className="shrink-0 w-full flex items-center justify-between p-4"
               >
                 <h3 className="text-base font-bold text-[var(--text-heading)]">
@@ -497,11 +451,14 @@ export default function PracticeSessionPage() {
               )}
             </div>
 
-            {/* Textarea fallback for browsers without STT */}
-            {!isSupported && phase === "answering" && (
+            {/* Typed answer when speech recognition is unavailable or the mic failed */}
+            {isTyping && phase === "answering" && (
               <div className="shrink-0 border border-border rounded-lg p-4">
+                <label htmlFor="typed-answer" className="block text-sm font-semibold text-[var(--text-heading)] mb-2">
+                  Your answer
+                </label>
                 <textarea
-                  ref={textareaRef}
+                  id="typed-answer"
                   value={manualTranscript}
                   onChange={(e) => setManualTranscript(e.target.value)}
                   placeholder="Type your answer here..."
@@ -523,7 +480,7 @@ export default function PracticeSessionPage() {
                       <span className="ml-2 inline-block w-2 h-2 rounded-full bg-[var(--btn-danger)] animate-pulse" />
                     )}
                   </h3>
-                  <button onClick={() => setTranscriptOpen(false)}>
+                  <button onClick={() => setTranscriptOpen(false)} aria-label="Hide transcript">
                     <ChevronUp size={20} className="text-[var(--text-body)]" />
                   </button>
                 </div>
@@ -532,17 +489,14 @@ export default function PracticeSessionPage() {
             )}
 
             {/* Feedback card — shown after evaluation */}
-            {(phase === "speaking-feedback" || phase === "feedback" || phase === "ended") && evaluation && (
+            {(phase === "submitting" || phase === "speaking-feedback" || phase === "feedback" || phase === "ended") && evaluation && (
               <div className="border border-border rounded-lg p-5 flex flex-col gap-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-bold text-[var(--text-heading)]">
                     Answer Feedback
                   </h3>
                   {evaluation.score != null && (
-                    <span className={cn(
-                      "text-lg font-bold",
-                      evaluation.score >= 70 ? "text-green-600" : evaluation.score >= 40 ? "text-yellow-600" : "text-[var(--btn-danger)]"
-                    )}>
+                    <span className={cn("text-lg font-bold", scoreColor(evaluation.score))}>
                       {evaluation.score}/100
                     </span>
                   )}
@@ -558,10 +512,7 @@ export default function PracticeSessionPage() {
                     ] as const).map(([label, value]) => (
                       <div key={label} className="flex flex-col items-center gap-1 p-2 rounded-lg bg-[var(--bg-muted)]">
                         <span className="text-xs text-[var(--text-body)]">{label}</span>
-                        <span className={cn(
-                          "text-sm font-bold",
-                          value != null && value >= 18 ? "text-green-600" : value != null && value >= 10 ? "text-yellow-600" : "text-[var(--btn-danger)]"
-                        )}>
+                        <span className={cn("text-sm font-bold", value != null ? scoreColor(value, 25) : "text-[var(--text-body)]")}>
                           {value != null ? `${value}/25` : "—"}
                         </span>
                       </div>
@@ -626,8 +577,8 @@ export default function PracticeSessionPage() {
               </div>
             )}
 
-            {/* Submitting state */}
-            {phase === "submitting" && (
+            {/* Submitting state (until the first partial evaluation arrives) */}
+            {phase === "submitting" && !evaluation && (
               <div className="border border-border rounded-lg p-5 flex items-center justify-center gap-3">
                 <Loader2 size={20} className="animate-spin text-[var(--btn-primary)]" />
                 <p className="text-sm text-[var(--text-body)]">Evaluating your answer...</p>

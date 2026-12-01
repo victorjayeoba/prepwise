@@ -25,6 +25,7 @@ export function Navbar() {
                 </Link>
                 <button
                   onClick={signOut}
+                  aria-label="Sign out"
                   className="text-[var(--text-body)] hover:text-[var(--text-heading)] transition-colors"
                 >
                   <LogOut size={18} />

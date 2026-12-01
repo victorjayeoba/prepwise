@@ -3,36 +3,25 @@
 import { useState, useEffect, useRef, useCallback } from "react"
 import { useRouter, useParams } from "next/navigation"
 import Image from "next/image"
-import { X, Mic, MicOff, PhoneOff, Video, VideoOff, Loader2 } from "lucide-react"
+import Link from "next/link"
+import { X, Mic, MicOff, PhoneOff, Video, VideoOff, Loader2, Send } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { motion, AnimatePresence } from "framer-motion"
 import { useSpeechRecognition } from "@/hooks/useSpeechRecognition"
 import { useStreamingAudio } from "@/hooks/useStreamingAudio"
 import { useSimliAvatar } from "@/hooks/useSimliAvatar"
-
-interface QuestionData {
-  id: string
-  text: string
-  category: string
-  competency: string
-}
-
-interface Progress {
-  current: number
-  total: number
-}
-
-interface Evaluation {
-  score?: number
-  relevance?: number
-  coverage?: number
-  clarity?: number
-  depth?: number
-  strengths?: string[]
-  improvements?: string[]
-  sampleAnswer?: string
-}
+import {
+  apiFetch,
+  errorMessage,
+  fetchCurrent,
+  readError,
+  submitAnswer,
+  ApiError,
+  type CurrentQuestion,
+  type Progress,
+  type QuestionData,
+} from "@/lib/client/api"
 
 interface TranscriptEntry {
   speaker: string
@@ -50,7 +39,6 @@ type InterviewPhase =
   | "loading"
   | "warmup-speaking"
   | "warmup-listening"
-  | "warmup-followup"
   | "speaking-question"
   | "answering"
   | "submitting"
@@ -63,12 +51,28 @@ const participants = [
   { name: "Mabel Gutenberg", color: "bg-teal-600", image: "/image/interviewer-2.png" },
 ]
 
+const setupSteps = [
+  "Initializing camera & microphone...",
+  "Connecting to interview room...",
+  "Loading your interview questions...",
+]
+
+function mediaErrorText(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : ""
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "Camera and microphone access was blocked. Allow it in your browser's site settings and reload to be seen and heard."
+  }
+  if (name === "NotFoundError") return "No camera or microphone was found."
+  return "Couldn't start your camera or microphone."
+}
+
 export default function InterviewSessionPage() {
   const router = useRouter()
   const params = useParams()
   const sessionId = params.id as string
+  const resultsUrl = `/practice/${sessionId}/results`
 
-  const [sessionState, setSessionState] = useState<"setup" | "live">("setup")
+  const [sessionState, setSessionState] = useState<"setup" | "live" | "unsupported">("setup")
   const [setupStep, setSetupStep] = useState(0)
   const [showTranscript, setShowTranscript] = useState(true)
   const [showEndModal, setShowEndModal] = useState(false)
@@ -76,9 +80,10 @@ export default function InterviewSessionPage() {
   const [isEnding, setIsEnding] = useState(false)
 
   const [phase, setPhase] = useState<InterviewPhase>("loading")
+  const [errorText, setErrorText] = useState("")
   const [question, setQuestion] = useState<QuestionData | null>(null)
+  const [questionIndex, setQuestionIndex] = useState<number | null>(null)
   const [progress, setProgress] = useState<Progress>({ current: 1, total: 5 })
-  const [evaluation, setEvaluation] = useState<Evaluation | null>(null)
   const [userName, setUserName] = useState("")
   const [toasts, setToasts] = useState<Toast[]>([])
   const [isMuted, setIsMuted] = useState(false)
@@ -90,8 +95,18 @@ export default function InterviewSessionPage() {
   const startTimeRef = useRef<number>(Date.now())
   const isSubmittingRef = useRef(false)
   const warmupStartedRef = useRef(false)
+  // The in-flight load/submit request chain; aborted on unmount and once the session ends.
+  const flowRef = useRef<AbortController | null>(null)
 
-  const { transcript, isListening, isSupported, start, stop, reset } = useSpeechRecognition()
+  const {
+    transcript,
+    isListening,
+    isSupported,
+    error: speechError,
+    start,
+    stop,
+    reset,
+  } = useSpeechRecognition()
   const {
     videoRef: simliVideoRef,
     audioRef: simliAudioRef,
@@ -101,41 +116,26 @@ export default function InterviewSessionPage() {
     disconnect: disconnectSimli,
     playTTS: simliPlay,
     stopTTS: simliStop,
-  } = useSimliAvatar({ faceId: "afdb6a3e-3939-40aa-92df-01604c23101c" })
-  const { play: audioPlay, stop: audioStop, isSpeaking: isAudioSpeaking } = useStreamingAudio()
+  } = useSimliAvatar()
+  const {
+    play: audioPlay,
+    stop: audioStop,
+    unblock: unblockAudio,
+    isSpeaking: isAudioSpeaking,
+    isBlocked: isAudioBlocked,
+  } = useStreamingAudio()
 
-  // Use Simli when connected, fall back to streaming audio
-  const isSpeaking = isSimliConnected ? isAvatarSpeaking : isAudioSpeaking
-  const play = useCallback(
-    async (body: Record<string, unknown>) => {
-      if (isSimliConnected) {
-        await simliPlay(body)
-      } else {
-        await audioPlay("/api/tts", body)
-      }
-    },
-    [isSimliConnected, simliPlay, audioPlay]
-  )
-  const stopAudio = useCallback(() => {
-    simliStop()
-    audioStop()
-  }, [simliStop, audioStop])
-
-  const setupVideoRef = useRef<HTMLVideoElement>(null)
-  const desktopThumbRef = useRef<HTMLVideoElement>(null)
-  const mobileThumbRef = useRef<HTMLVideoElement>(null)
+  // Self-view: the stream lives in state so every "You" tile attaches whenever it arrives.
   const streamRef = useRef<MediaStream | null>(null)
+  const [selfStream, setSelfStream] = useState<MediaStream | null>(null)
+  const [mediaError, setMediaError] = useState<string | null>(null)
   const [cameraReady, setCameraReady] = useState(false)
-
-  const setupSteps = [
-    "Initializing camera & microphone...",
-    "Connecting to interview room...",
-    "Loading your interview questions...",
-  ]
-
-  const getTimestamp = useCallback(() => {
-    return formatTime(Math.floor((Date.now() - startTimeRef.current) / 1000))
-  }, [])
+  const attachSelfView = useCallback(
+    (el: HTMLVideoElement | null) => {
+      if (el) el.srcObject = selfStream
+    },
+    [selfStream]
+  )
 
   const addToast = useCallback((type: Toast["type"], message: string) => {
     const id = crypto.randomUUID()
@@ -144,6 +144,73 @@ export default function InterviewSessionPage() {
       setToasts((prev) => prev.filter((t) => t.id !== id))
     }, 5000)
   }, [])
+
+  // Use Simli when connected, fall back to streaming audio
+  const isSpeaking = isSimliConnected ? isAvatarSpeaking : isAudioSpeaking
+  const play = useCallback(
+    async (body: Record<string, unknown>) => {
+      const err = isSimliConnected ? await simliPlay(body) : await audioPlay("/api/tts", body)
+      if (err) addToast("error", err)
+    },
+    [isSimliConnected, simliPlay, audioPlay, addToast]
+  )
+  const stopAudio = useCallback(() => {
+    simliStop()
+    audioStop()
+  }, [simliStop, audioStop])
+
+  const newFlow = useCallback(() => {
+    flowRef.current?.abort()
+    flowRef.current = new AbortController()
+    return flowRef.current.signal
+  }, [])
+
+  const fail = useCallback((message: string) => {
+    setErrorText(message)
+    setPhase("error")
+  }, [])
+
+  const stopMedia = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop())
+    streamRef.current = null
+    setSelfStream(null)
+  }, [])
+
+  // Camera + mic for the self-view
+  useEffect(() => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaError("Camera and microphone need a secure (https) connection.")
+      return
+    }
+    let cancelled = false
+    navigator.mediaDevices
+      .getUserMedia({ video: true, audio: true })
+      .then((stream) => {
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
+        streamRef.current = stream
+        setSelfStream(stream)
+      })
+      .catch((err) => {
+        if (!cancelled) setMediaError(mediaErrorText(err))
+      })
+
+    return () => {
+      cancelled = true
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
+    }
+  }, [])
+
+  // Stop everything in flight on unmount
+  useEffect(() => {
+    return () => {
+      flowRef.current?.abort()
+      stopAudio()
+    }
+  }, [stopAudio])
 
   useEffect(() => {
     if (sessionState !== "live") return
@@ -154,82 +221,39 @@ export default function InterviewSessionPage() {
     return () => clearInterval(interval)
   }, [sessionState])
 
-  useEffect(() => {
-    navigator.mediaDevices
-      .getUserMedia({ video: true, audio: true })
-      .then((stream) => {
-        streamRef.current = stream
-        if (setupVideoRef.current) {
-          setupVideoRef.current.srcObject = stream
-          setupVideoRef.current.onloadedmetadata = () => setCameraReady(true)
-        }
-      })
-      .catch(() => {})
-
-    return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop())
-        streamRef.current = null
-      }
-    }
+  const getTimestamp = useCallback(() => {
+    return formatTime(Math.floor((Date.now() - startTimeRef.current) / 1000))
   }, [])
 
-  useEffect(() => {
-    if (sessionState === "live" && streamRef.current && !isCameraOff) {
-      if (desktopThumbRef.current) desktopThumbRef.current.srcObject = streamRef.current
-      if (mobileThumbRef.current) mobileThumbRef.current.srcObject = streamRef.current
-    }
-  }, [sessionState, isCameraOff])
-
   const logLinda = useCallback((text: string) => {
-    setTranscriptLog((prev) => [
-      ...prev,
-      { speaker: "Linda", text, time: getTimestamp() },
-    ])
+    setTranscriptLog((prev) => [...prev, { speaker: "Linda", text, time: getTimestamp() }])
   }, [getTimestamp])
 
   const logUser = useCallback((text: string) => {
-    setTranscriptLog((prev) => [
-      ...prev,
-      { speaker: "You", text, time: getTimestamp() },
-    ])
+    setTranscriptLog((prev) => [...prev, { speaker: "You", text, time: getTimestamp() }])
   }, [getTimestamp])
 
   const speakWarmupIntro = useCallback(async (name: string) => {
     setPhase("warmup-speaking")
     logLinda("Hi! I'm Linda. Can you hear me okay?")
-    try {
-      await play({ mode: "mock-warmup-intro", userName: name })
-    } catch {}
+    await play({ mode: "mock-warmup-intro", userName: name })
     reset()
     setPhase("warmup-listening")
   }, [play, reset, logLinda])
 
-  const speakWarmupFollowup = useCallback(async (userResponse: string, name: string) => {
+  // The user's warm-up replies aren't sent to TTS: the server doesn't use them for these modes.
+  const speakWarmupFollowup = useCallback(async (name: string) => {
     setPhase("warmup-speaking")
     logLinda("Great! How's your day going?")
-    try {
-      await play({ mode: "mock-warmup-followup", text: userResponse, userName: name })
-    } catch {}
+    await play({ mode: "mock-warmup-followup", userName: name })
     reset()
     setPhase("warmup-listening")
   }, [play, reset, logLinda])
 
-  const speakWarmupToQuestion = useCallback(async (
-    userResponse: string,
-    firstQuestion: string,
-    name: string
-  ) => {
+  const speakWarmupToQuestion = useCallback(async (firstQuestion: string, name: string) => {
     setPhase("speaking-question")
     logLinda(firstQuestion)
-    try {
-      await play({
-        mode: "mock-warmup-to-question",
-        text: userResponse,
-        question: firstQuestion,
-        userName: name,
-      })
-    } catch {}
+    await play({ mode: "mock-warmup-to-question", question: firstQuestion, userName: name })
     reset()
     setPhase("answering")
   }, [play, reset, logLinda])
@@ -242,363 +266,301 @@ export default function InterviewSessionPage() {
   ) => {
     setPhase("speaking-question")
     logLinda(nextQuestionText)
-    try {
-      await play({
-        mode: "mock-transition",
-        text: nextQuestionText,
-        userName: name,
-        questionNumber: questionNum,
-        totalQuestions: total,
-      })
-    } catch {}
+    await play({
+      mode: "mock-transition",
+      text: nextQuestionText,
+      userName: name,
+      questionNumber: questionNum,
+      totalQuestions: total,
+    })
     reset()
     setPhase("answering")
   }, [play, reset, logLinda])
 
   const speakClosing = useCallback(async (name: string) => {
     logLinda("Thanks so much for your time today. We'll be in touch!")
-    try {
-      await play({ mode: "mock-closing", userName: name })
-    } catch {}
+    await play({ mode: "mock-closing", userName: name })
   }, [play, logLinda])
 
-  const fetchQuestion = useCallback(async () => {
-    try {
-      setPhase("loading")
-      const res = await fetch(`/api/interview/${sessionId}/current`)
-      const data = await res.json()
+  const applyQuestion = useCallback((data: CurrentQuestion) => {
+    setQuestion(data.question)
+    setQuestionIndex(data.questionIndex)
+    setProgress(data.progress)
+    if (data.userName) setUserName(data.userName)
+  }, [])
 
-      if (!res.ok) {
-        if (data.status === "completed" || data.status === "abandoned") {
-          router.replace(`/practice/${sessionId}/results`)
-          return
-        }
-        addToast("error", data.error || "Failed to load question")
-        setPhase("error")
+  const loadFirstQuestion = useCallback(async () => {
+    const signal = newFlow()
+    setPhase("loading")
+    try {
+      const data = await fetchCurrent(sessionId, signal)
+      if (signal.aborted) return
+      if (!data) {
+        router.replace(resultsUrl)
         return
       }
-
-      setQuestion(data.question)
-      setProgress(data.progress)
-      if (data.userName) setUserName(data.userName)
-      setEvaluation(null)
+      applyQuestion(data)
       reset()
-
       if (data.progress.current === 1) {
         // Signal ready — warmup will start once Simli is connected
         setDataReady(true)
       } else {
         setPhase("answering")
       }
-    } catch {
-      addToast("error", "Failed to connect to server")
-      setPhase("error")
+    } catch (err) {
+      if (!signal.aborted) fail(errorMessage(err, "Failed to connect to server"))
     }
-  }, [sessionId, router, reset, addToast])
+  }, [newFlow, sessionId, router, resultsUrl, applyQuestion, reset, fail])
 
+  // Setup screen, then go live (or explain why we can't)
   useEffect(() => {
     if (sessionState !== "setup") return
-
-    const timers: NodeJS.Timeout[] = []
-    timers.push(setTimeout(() => setSetupStep(1), 500))
-    timers.push(setTimeout(() => setSetupStep(2), 1000))
-    timers.push(setTimeout(() => {
-      setSessionState("live")
-      fetchQuestion()
-    }, 1500))
-
+    const timers = [
+      setTimeout(() => setSetupStep(1), 500),
+      setTimeout(() => setSetupStep(2), 1000),
+      setTimeout(() => {
+        if (isSupported) return setSessionState("live")
+        stopMedia()
+        setSessionState("unsupported")
+      }, 1500),
+    ]
     return () => timers.forEach(clearTimeout)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionState])
+  }, [sessionState, isSupported, stopMedia])
 
-  // Connect Simli once the live screen mounts (refs become available)
+  // Once live (refs mounted): load the question and connect Simli
   useEffect(() => {
-    if (sessionState === "live" && !isSimliConnected) {
-      connectSimli()
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionState])
+    if (sessionState !== "live") return
+    loadFirstQuestion()
+    connectSimli().then((err) => {
+      if (err) addToast("warning", `${err}. Continuing with audio only.`)
+    })
+  }, [sessionState, loadFirstQuestion, connectSimli, addToast])
 
-  // Start warmup only after Simli is connected AND question data is ready
-  useEffect(() => {
-    if (phase !== "loading" || !dataReady || warmupStartedRef.current) return
-    if (!isSimliConnected) return
-
-    warmupStartedRef.current = true
-    speakWarmupIntro(userName)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, dataReady, isSimliConnected, userName, speakWarmupIntro])
-
-  // Fallback: if Simli doesn't connect within 4s of data ready, start without it
+  // Start warmup once question data is ready and Simli is connected — or after 4s without it
   useEffect(() => {
     if (phase !== "loading" || !dataReady || warmupStartedRef.current) return
-
-    const timer = setTimeout(() => {
-      if (!warmupStartedRef.current) {
-        warmupStartedRef.current = true
-        speakWarmupIntro(userName)
-      }
-    }, 4000)
-
-    return () => clearTimeout(timer)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, dataReady, userName, speakWarmupIntro])
-
-  useEffect(() => {
-    if ((phase === "answering" || phase === "warmup-listening") && isSupported && !isMuted) {
-      start()
+    const begin = () => {
+      warmupStartedRef.current = true
+      speakWarmupIntro(userName)
     }
-    return () => {
-      if (isListening) stop()
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, isSupported])
-
-  // Warmup: after user speaks + 3s silence, advance to next warmup step
-  const warmupTimerRef = useRef<NodeJS.Timeout | null>(null)
-  const prevWarmupTranscriptRef = useRef("")
-
-  useEffect(() => {
-    if (phase !== "warmup-listening") {
-      if (warmupTimerRef.current) {
-        clearTimeout(warmupTimerRef.current)
-        warmupTimerRef.current = null
-      }
+    if (isSimliConnected) {
+      begin()
       return
     }
+    const timer = setTimeout(begin, 4000)
+    return () => clearTimeout(timer)
+  }, [phase, dataReady, isSimliConnected, userName, speakWarmupIntro])
 
-    if (!transcript.trim()) return
-    if (transcript === prevWarmupTranscriptRef.current) return
-    prevWarmupTranscriptRef.current = transcript
+  // Listen while it's the user's turn, unless muted
+  const isUsersTurn = phase === "answering" || phase === "warmup-listening"
+  useEffect(() => {
+    if (!isUsersTurn || isMuted) return
+    start()
+    return stop
+  }, [isUsersTurn, isMuted, start, stop])
 
-    if (warmupTimerRef.current) clearTimeout(warmupTimerRef.current)
+  // Switch off camera, mic and avatar once the interview is over
+  useEffect(() => {
+    if (phase !== "ended") return
+    disconnectSimli()
+    stopMedia()
+  }, [phase, disconnectSimli, stopMedia])
 
-    warmupTimerRef.current = setTimeout(() => {
-      const response = transcript.trim()
-      if (!response) return
-
-      if (isListening) stop()
-      logUser(response)
-
-      if (warmupStep === 0) {
-        setWarmupStep(1)
-        speakWarmupFollowup(response, userName)
-      } else if (warmupStep === 1) {
-        setWarmupStep(2)
-        if (question) {
-          speakWarmupToQuestion(response, question.text, userName)
-        }
-      }
-    }, 3000)
-
-    return () => {
-      if (warmupTimerRef.current) clearTimeout(warmupTimerRef.current)
+  const advanceWarmup = useCallback((response: string) => {
+    stop()
+    if (response) logUser(response)
+    if (warmupStep === 0) {
+      setWarmupStep(1)
+      speakWarmupFollowup(userName)
+    } else if (question) {
+      setWarmupStep(2)
+      speakWarmupToQuestion(question.text, userName)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transcript, phase, warmupStep, userName, question])
+  }, [stop, logUser, warmupStep, userName, question, speakWarmupFollowup, speakWarmupToQuestion])
 
   const toggleMic = useCallback(() => {
-    setIsMuted((prev) => {
-      const next = !prev
-      if (next) {
-        stop()
-        if (streamRef.current) {
-          streamRef.current.getAudioTracks().forEach((t) => (t.enabled = false))
-        }
-      } else {
-        if (streamRef.current) {
-          streamRef.current.getAudioTracks().forEach((t) => (t.enabled = true))
-        }
-        if (phase === "answering" && isSupported) {
-          start()
-        }
-      }
-      return next
-    })
-  }, [stop, start, phase, isSupported])
+    const muted = !isMuted
+    setIsMuted(muted)
+    streamRef.current?.getAudioTracks().forEach((t) => (t.enabled = !muted))
+  }, [isMuted])
 
   const toggleCamera = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getVideoTracks().forEach((t) => (t.enabled = isCameraOff))
-    }
-    setIsCameraOff((c) => !c)
+    const off = !isCameraOff
+    setIsCameraOff(off)
+    streamRef.current?.getVideoTracks().forEach((t) => (t.enabled = !off))
   }, [isCameraOff])
+
+  // Resync with the server and carry on from wherever the session is (Retry button, stale submits)
+  const handleRetry = useCallback(async () => {
+    if (questionIndex === null) {
+      loadFirstQuestion()
+      return
+    }
+    const signal = newFlow()
+    setPhase("loading")
+    try {
+      const data = await fetchCurrent(sessionId, signal)
+      if (signal.aborted) return
+      if (!data) {
+        router.replace(resultsUrl)
+        return
+      }
+      const sameQuestion = data.questionIndex === questionIndex
+      applyQuestion(data)
+      if (sameQuestion) {
+        // Answer wasn't recorded: the transcript is kept, so they can submit again
+        setPhase("answering")
+      } else {
+        await speakTransition(data.question.text, userName, data.progress.current, data.progress.total)
+      }
+    } catch (err) {
+      if (!signal.aborted) fail(errorMessage(err, "Failed to connect to server"))
+    }
+  }, [questionIndex, loadFirstQuestion, newFlow, sessionId, router, resultsUrl, applyQuestion, speakTransition, userName, fail])
 
   // Evaluate silently, then naturally transition to next question — no coaching feedback
   const handleSubmitAnswer = useCallback(async () => {
-    if (isSubmittingRef.current) return
-    const text = transcript.trim() || "(No response provided)"
-
+    if (isSubmittingRef.current || questionIndex === null) return
     isSubmittingRef.current = true
-    if (isListening) stop()
+    const text = transcript.trim()
+
+    stop()
     setPhase("submitting")
-    if (text !== "(No response provided)") logUser(text)
+    if (text) logUser(text)
 
+    const signal = newFlow()
     try {
-      const res = await fetch(`/api/interview/${sessionId}/answer`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transcript: text }),
-      })
+      const result = await submitAnswer(sessionId, text || "(No response provided)", questionIndex, { signal })
+      if (signal.aborted) return
+      setProgress(result.progress)
 
-      if (!res.ok) {
-        const data = await res.json()
-        addToast("error", data.error || "Failed to submit answer")
-        setPhase("answering")
-        return
-      }
-
-      // Consume the NDJSON stream silently — we only care about the final "done" message
-      const contentType = res.headers.get("Content-Type") || ""
-      let nextStatus = "has_next"
-      let newProgress: Progress = progress
-
-      if (contentType.includes("ndjson") && res.body) {
-        const reader = res.body.getReader()
-        const decoder = new TextDecoder()
-        let buffer = ""
-
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const lines = buffer.split("\n")
-          buffer = lines.pop() || ""
-
-          for (const line of lines) {
-            if (!line.trim()) continue
-            const msg = JSON.parse(line)
-            if (msg.type === "done" && msg.data) {
-              nextStatus = msg.data.nextStatus
-              newProgress = msg.data.progress
-              setEvaluation(msg.data.evaluation)
-              setProgress(msg.data.progress)
-            }
-          }
-        }
-      } else {
-        const data = await res.json()
-        nextStatus = data.nextStatus
-        newProgress = data.progress
-        setEvaluation(data.evaluation)
-        setProgress(data.progress)
-      }
-
-      if (nextStatus === "completed") {
+      if (result.nextStatus === "completed") {
         setPhase("speaking-question")
         await speakClosing(userName)
-        setPhase("ended")
+        if (!signal.aborted) setPhase("ended")
         return
       }
 
-      const nextRes = await fetch(`/api/interview/${sessionId}/current`)
-      const nextData = await nextRes.json()
-
-      if (!nextRes.ok) {
-        addToast("error", nextData.error || "Failed to load next question")
-        setPhase("answering")
+      const next = await fetchCurrent(sessionId, signal)
+      if (signal.aborted) return
+      if (!next) {
+        router.replace(resultsUrl)
         return
       }
-
-      setQuestion(nextData.question)
-      setProgress(nextData.progress)
-
-      await speakTransition(
-        nextData.question.text,
-        userName,
-        newProgress.current,
-        newProgress.total
-      )
-    } catch {
-      addToast("error", "Failed to submit answer — please try again")
-      setPhase("answering")
+      applyQuestion(next)
+      await speakTransition(next.question.text, userName, next.progress.current, next.progress.total)
+    } catch (err) {
+      if (signal.aborted) return
+      if (err instanceof ApiError && err.status === 409) {
+        // Already answered or the session moved on: pick up from the server's current state
+        handleRetry()
+        return
+      }
+      // After an error line the answer may be recorded anyway; Retry resyncs before resubmitting
+      fail(errorMessage(err, "Failed to submit answer"))
     } finally {
       isSubmittingRef.current = false
     }
-  }, [transcript, sessionId, isListening, stop, progress, userName, logUser, speakTransition, speakClosing, addToast])
+  }, [questionIndex, transcript, stop, logUser, newFlow, sessionId, speakClosing, userName, router, resultsUrl, applyQuestion, speakTransition, fail, handleRetry])
 
   const handleEndSession = useCallback(async () => {
     stopAudio()
     disconnectSimli()
-    if (isListening) stop()
+    stop()
     setIsEnding(true)
 
     try {
-      const res = await fetch(`/api/interview/${sessionId}/end`, { method: "POST" })
+      const res = await apiFetch(`/api/interview/${sessionId}/end`, { method: "POST" })
       if (!res.ok) {
-        const data = await res.json()
-        addToast("error", data.error || "Failed to end session")
+        addToast("error", await readError(res, "Failed to end session"))
         setIsEnding(false)
         return
       }
-      router.push(`/practice/${sessionId}/results`)
+      flowRef.current?.abort()
+      router.push(resultsUrl)
     } catch {
       addToast("error", "Failed to end session")
       setIsEnding(false)
     }
-  }, [sessionId, router, isListening, stop, stopAudio, disconnectSimli, addToast])
+  }, [sessionId, router, resultsUrl, stop, stopAudio, disconnectSimli, addToast])
 
-  // Auto-submit: after user speaks 3+ words and goes silent for 6s, submit
-  const silenceTimerRef = useRef<NodeJS.Timeout | null>(null)
-  const prevTranscriptRef = useRef("")
-  const answerStartTimeRef = useRef<number>(0)
+  // Auto-advance timers pause while muted, while the End dialog is open, or if the mic failed.
+  const autoPaused = isMuted || showEndModal || !!speechError
 
+  // Warmup: after the user speaks and then stays silent for 3s, move on
   useEffect(() => {
-    if (phase === "answering") {
-      answerStartTimeRef.current = Date.now()
-      prevTranscriptRef.current = ""
-    }
-  }, [phase])
+    if (phase !== "warmup-listening" || autoPaused) return
+    const response = transcript.trim()
+    if (!response) return
+    const timer = setTimeout(() => advanceWarmup(response), 3000)
+    return () => clearTimeout(timer)
+  }, [phase, transcript, autoPaused, advanceWarmup])
 
+  // Answering: submit after 5s of silence (10s if under 3 words). Say nothing for 10s and
+  // Linda moves on. Any transcript change or un-pause restarts the countdown.
   useEffect(() => {
-    if (phase !== "answering") {
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current)
-        silenceTimerRef.current = null
-      }
-      return
-    }
+    if (phase !== "answering" || autoPaused) return
+    const words = transcript.trim() ? transcript.trim().split(/\s+/).length : 0
 
-    if (!transcript.trim()) return
-    if (transcript === prevTranscriptRef.current) return
-    prevTranscriptRef.current = transcript
-
-    if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current)
-
-    silenceTimerRef.current = setTimeout(() => {
-      const wordCount = transcript.trim().split(/\s+/).length
-      const timeSpoken = Date.now() - answerStartTimeRef.current
-
-      if (wordCount >= 3 && timeSpoken >= 5000 && transcript.trim()) {
+    if (words === 0) {
+      const promptTimer = setTimeout(() => {
+        addToast("info", "Take your time — Linda is waiting for your response")
+      }, 5000)
+      const skipTimer = setTimeout(() => {
+        addToast("warning", "No response detected — moving to next question")
         handleSubmitAnswer()
+      }, 10000)
+      return () => {
+        clearTimeout(promptTimer)
+        clearTimeout(skipTimer)
       }
-    }, 5000)
-
-    return () => {
-      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current)
     }
-  }, [transcript, phase, handleSubmitAnswer])
 
-  // Auto-skip: if user says absolutely nothing for 20s, move to next question
+    const silenceTimer = setTimeout(handleSubmitAnswer, words >= 3 ? 5000 : 10000)
+    return () => clearTimeout(silenceTimer)
+  }, [phase, transcript, autoPaused, addToast, handleSubmitAnswer])
+
+  // End dialog: Escape closes it
   useEffect(() => {
-    if (phase !== "answering") return
-    if (transcript.trim()) return
-
-    const promptTimer = setTimeout(() => {
-      addToast("info", "Take your time — Linda is waiting for your response")
-    }, 5000)
-
-    const skipTimer = setTimeout(() => {
-      addToast("warning", "No response detected — moving to next question")
-      handleSubmitAnswer()
-    }, 10000)
-
-    return () => {
-      clearTimeout(promptTimer)
-      clearTimeout(skipTimer)
+    if (!showEndModal) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowEndModal(false)
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, transcript, addToast, handleSubmitAnswer])
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [showEndModal])
+
+  const handleTurnDone = useCallback(() => {
+    if (phase === "warmup-listening") advanceWarmup(transcript.trim())
+    else if (phase === "answering") handleSubmitAnswer()
+  }, [phase, transcript, advanceWarmup, handleSubmitAnswer])
+
+  const showSelfVideo = !isCameraOff && !!selfStream
+
+  if (sessionState === "unsupported") {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center bg-[var(--bg-muted)] p-5">
+        <div className="flex flex-col items-center text-center max-w-md">
+          <h1 className="text-xl md:text-2xl font-bold text-[var(--text-heading)]">
+            This browser can&apos;t run the mock interview
+          </h1>
+          <p className="text-sm text-[var(--text-body)] mt-2">
+            Mock interviews listen to your spoken answers, and this browser doesn&apos;t support
+            speech recognition. Open Prepwise in Chrome or Edge — or use Practice mode, where you
+            can type your answers.
+          </p>
+          <div className="flex items-center gap-3 mt-6">
+            <Button variant="ghost" className="text-[var(--text-body)]" asChild>
+              <Link href="/dashboard">Back to dashboard</Link>
+            </Button>
+            <Button className="bg-[var(--btn-primary)] hover:bg-[var(--btn-primary)]/90 text-white" asChild>
+              <Link href="/practice">Go to Practice mode</Link>
+            </Button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   if (sessionState === "setup") {
     return (
@@ -610,7 +572,8 @@ export default function InterviewSessionPage() {
         >
           <div className="w-48 h-36 md:w-64 md:h-48 rounded-2xl bg-gray-900 flex items-center justify-center mb-8 overflow-hidden relative">
             <video
-              ref={setupVideoRef}
+              ref={attachSelfView}
+              onLoadedMetadata={() => setCameraReady(true)}
               autoPlay
               playsInline
               muted
@@ -625,6 +588,9 @@ export default function InterviewSessionPage() {
           <p className="text-sm text-[var(--text-body)] mt-2">
             Please wait while we prepare everything...
           </p>
+          {mediaError && (
+            <p role="alert" className="text-sm text-[var(--btn-danger)] mt-3">{mediaError}</p>
+          )}
 
           <div className="flex flex-col gap-3 mt-8 w-full">
             {setupSteps.map((label, i) => (
@@ -660,8 +626,10 @@ export default function InterviewSessionPage() {
     )
   }
 
+  const banner = speechError || mediaError
+
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-[hsl(var(--card))] md:max-w-10xl md:mx-8">
+    <div className="flex-1 flex flex-col overflow-hidden bg-[hsl(var(--card))] md:mx-8">
       <div className="px-4 md:px-8 py-3 md:py-4 border-b border-border flex flex-col gap-3 md:gap-4 shrink-0">
         <div className="flex items-center justify-between">
           <h1 className="text-base md:text-lg font-bold text-[var(--text-heading)]">
@@ -684,6 +652,12 @@ export default function InterviewSessionPage() {
             style={{ width: `${(progress.current / progress.total) * 100}%` }}
           />
         </div>
+
+        {banner && (
+          <p role="alert" className="text-xs md:text-sm text-[var(--btn-danger)]">
+            {banner} You can still press Submit or End the interview.
+          </p>
+        )}
       </div>
 
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
@@ -694,12 +668,12 @@ export default function InterviewSessionPage() {
             >
               {/* Simli avatar video feed */}
               <video
-                ref={simliVideoRef as React.RefObject<HTMLVideoElement>}
+                ref={simliVideoRef}
                 autoPlay
                 playsInline
                 className="absolute inset-0 w-full h-full object-cover z-[1]"
               />
-              <audio ref={simliAudioRef as React.RefObject<HTMLAudioElement>} autoPlay />
+              <audio ref={simliAudioRef} autoPlay />
               {/* Fallback image when Simli not connected */}
               {!isSimliConnected && (
                 <div
@@ -707,8 +681,8 @@ export default function InterviewSessionPage() {
                   style={{ backgroundImage: `url(/image/interviewee.png)` }}
                 />
               )}
-              <div className="absolute top-3 left-3 flex flex-col gap-1">
-                {(phase === "warmup-speaking" || phase === "speaking-question" || phase === "warmup-followup") && isSpeaking && (
+              <div className="absolute top-3 left-3 z-[2] flex flex-col gap-1">
+                {(phase === "warmup-speaking" || phase === "speaking-question") && isSpeaking && (
                   <span className="bg-black/50 text-white text-xs px-2 py-1 rounded animate-pulse">
                     Linda is speaking...
                   </span>
@@ -722,13 +696,13 @@ export default function InterviewSessionPage() {
               </div>
 
               {question && (phase === "answering" || phase === "speaking-question") && (
-                <div className="absolute bottom-12 left-3 right-3 bg-black/60 text-white text-xs px-3 py-2 rounded-lg">
+                <div className="absolute bottom-12 left-3 right-3 z-[2] bg-black/60 text-white text-xs px-3 py-2 rounded-lg">
                   <span className="text-[10px] uppercase tracking-wider text-white/60">{question.category}</span>
                   <p className="mt-0.5">{question.text}</p>
                 </div>
               )}
 
-              <div className="absolute bottom-3 left-3 bg-black/30 text-white text-xs px-2 py-1 rounded flex items-center gap-1.5">
+              <div className="absolute bottom-3 left-3 z-[2] bg-black/30 text-white text-xs px-2 py-1 rounded flex items-center gap-1.5">
                 {isSpeaking ? (
                   <Mic size={20} className="text-green-500" />
                 ) : (
@@ -737,17 +711,27 @@ export default function InterviewSessionPage() {
                 Linda
               </div>
 
-              <div className="md:hidden absolute top-2 right-2 rounded-lg overflow-hidden w-20 h-14 sm:w-24 sm:h-16 bg-gray-900 flex items-center justify-center">
-                {isCameraOff ? (
-                  <span className="text-white text-xs font-bold">Y</span>
-                ) : (
+              {/* Autoplay was blocked (e.g. after a refresh) — one tap resumes it */}
+              {isAudioBlocked && (
+                <button
+                  onClick={unblockAudio}
+                  className="absolute inset-0 z-[3] flex items-center justify-center bg-black/60 text-white text-sm font-medium"
+                >
+                  Tap to hear Linda
+                </button>
+              )}
+
+              <div className="md:hidden absolute top-2 right-2 z-[2] rounded-lg overflow-hidden w-20 h-14 sm:w-24 sm:h-16 bg-gray-900 flex items-center justify-center">
+                {showSelfVideo ? (
                   <video
-                    ref={mobileThumbRef}
+                    ref={attachSelfView}
                     autoPlay
                     playsInline
                     muted
                     className="w-full h-full object-cover -scale-x-100"
                   />
+                ) : (
+                  <span className="text-white text-xs font-bold">Y</span>
                 )}
                 <div className="absolute bottom-0.5 left-0.5 bg-black/30 text-white text-[8px] px-1 py-0.5 rounded flex items-center gap-0.5">
                   {isMuted ? (
@@ -759,7 +743,7 @@ export default function InterviewSessionPage() {
                 </div>
               </div>
 
-              <div className="flex md:hidden absolute bottom-2 right-2 gap-1.5">
+              <div className="flex md:hidden absolute bottom-2 right-2 z-[2] gap-1.5">
                 {participants.filter((p) => p.image).map((p) => (
                   <div
                     key={p.name}
@@ -787,22 +771,20 @@ export default function InterviewSessionPage() {
                   style={p.image ? { backgroundImage: `url(${p.image})` } : undefined}
                 >
                   {!p.image && (
-                    isCameraOff ? (
-                      <span className="text-white text-4xl font-bold">Y</span>
-                    ) : (
+                    showSelfVideo ? (
                       <video
-                        ref={desktopThumbRef}
+                        ref={attachSelfView}
                         autoPlay
                         playsInline
                         muted
                         className="absolute inset-0 w-full h-full object-cover -scale-x-100"
                       />
+                    ) : (
+                      <span className="text-white text-4xl font-bold">Y</span>
                     )
                   )}
                   <div className="absolute bottom-1.5 left-1.5 bg-black/30 text-white text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1">
-                    {p.image ? (
-                      <MicOff size={20} className="text-[var(--btn-danger)]" />
-                    ) : isMuted ? (
+                    {p.image || isMuted ? (
                       <MicOff size={20} className="text-[var(--btn-danger)]" />
                     ) : (
                       <Mic size={20} className="text-green-500" />
@@ -831,7 +813,7 @@ export default function InterviewSessionPage() {
                   )}
                 </div>
                 <span className={cn("text-[10px]", isMuted ? "text-[var(--btn-danger)]" : "text-[var(--text-body)]")}>
-                  {isMuted ? "Unmute" : "Audio"}
+                  {isMuted ? "Unmute" : "Mute"}
                 </span>
               </button>
               <button
@@ -849,27 +831,36 @@ export default function InterviewSessionPage() {
                   )}
                 </div>
                 <span className={cn("text-[10px]", isCameraOff ? "text-[var(--btn-danger)]" : "text-[var(--text-body)]")}>
-                  {isCameraOff ? "Start Video" : "Video"}
+                  {isCameraOff ? "Start Video" : "Stop Video"}
                 </span>
               </button>
             </div>
             <div className="flex items-center md:mx-auto">
-              <div className="hidden md:block">
-                <ToolbarButton icon="/icons/people.svg" label="Participants" />
-              </div>
+              <button
+                onClick={handleTurnDone}
+                disabled={!isUsersTurn}
+                className="flex flex-col items-center gap-1 px-2 md:px-3 py-1.5 rounded-lg transition-colors hover:bg-[var(--bg-muted)] disabled:opacity-40 disabled:hover:bg-transparent"
+              >
+                <div className="w-6 h-6 flex items-center justify-center">
+                  <Send size={18} className="text-[var(--text-heading)]" />
+                </div>
+                <span className="text-[10px] text-[var(--text-body)]">
+                  {phase === "warmup-listening" ? "Continue" : "Submit"}
+                </span>
+              </button>
               <button
                 onClick={() => setShowTranscript(!showTranscript)}
+                aria-pressed={showTranscript}
                 className={cn(
                   "flex flex-col items-center gap-1 px-2 md:px-3 py-1.5 rounded-lg transition-colors",
                   showTranscript ? "bg-[var(--bg-muted)]" : "hover:bg-[var(--bg-muted)]"
                 )}
               >
                 <div className="w-6 h-6 relative">
-                  <Image src="/icons/cc.svg" alt="CC" fill className="object-contain" />
+                  <Image src="/icons/cc.svg" alt="" fill className="object-contain" />
                 </div>
                 <span className="text-[10px] text-[var(--text-body)]">Transcript</span>
               </button>
-              <ToolbarButton icon="/icons/share.svg" label="Share" />
             </div>
             <Button
               onClick={() => setShowEndModal(true)}
@@ -891,7 +882,7 @@ export default function InterviewSessionPage() {
               >
                 <TranscriptPanel
                   entries={transcriptLog}
-                  liveTranscript={(phase === "answering" || phase === "warmup-listening") ? transcript : ""}
+                  liveTranscript={isUsersTurn ? transcript : ""}
                   isListening={isListening}
                   onClose={() => setShowTranscript(false)}
                 />
@@ -911,7 +902,7 @@ export default function InterviewSessionPage() {
             >
               <TranscriptPanel
                 entries={transcriptLog}
-                liveTranscript={(phase === "answering" || phase === "warmup-listening") ? transcript : ""}
+                liveTranscript={isUsersTurn ? transcript : ""}
                 isListening={isListening}
                 onClose={() => setShowTranscript(false)}
               />
@@ -921,7 +912,7 @@ export default function InterviewSessionPage() {
       </div>
 
       {/* Toast notifications */}
-      <div className="fixed top-4 right-4 z-[60] flex flex-col gap-2 pointer-events-none">
+      <div className="fixed top-4 right-4 z-[60] flex flex-col gap-2 pointer-events-none" aria-live="polite">
         <AnimatePresence>
           {toasts.map((toast) => (
             <motion.div
@@ -940,6 +931,7 @@ export default function InterviewSessionPage() {
               <span className="flex-1">{toast.message}</span>
               <button
                 onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                aria-label="Dismiss notification"
                 className="text-white/70 hover:text-white shrink-0"
               >
                 <X size={14} />
@@ -961,6 +953,10 @@ export default function InterviewSessionPage() {
               onClick={() => setShowEndModal(false)}
             />
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="end-dialog-title"
+              aria-describedby="end-dialog-description"
               initial={{ y: "100%", x: 0 }}
               animate={{ y: 0, x: 0 }}
               exit={{ y: "100%", x: 0 }}
@@ -974,8 +970,8 @@ export default function InterviewSessionPage() {
                 <div className="w-14 h-14 rounded-full bg-red-50 flex items-center justify-center mb-4">
                   <PhoneOff size={24} className="text-[var(--btn-danger)]" />
                 </div>
-                <h3 className="text-lg font-bold text-[var(--text-heading)]">End Interview?</h3>
-                <p className="text-sm text-[var(--text-body)] mt-2">
+                <h3 id="end-dialog-title" className="text-lg font-bold text-[var(--text-heading)]">End Interview?</h3>
+                <p id="end-dialog-description" className="text-sm text-[var(--text-body)] mt-2">
                   Are you sure you want to end this mock interview session? Your progress will be saved.
                 </p>
                 <div className="flex flex-col w-full gap-2 mt-6">
@@ -989,6 +985,7 @@ export default function InterviewSessionPage() {
                   </Button>
                   <Button
                     variant="ghost"
+                    autoFocus
                     onClick={() => setShowEndModal(false)}
                     className="text-[var(--text-body)] rounded-full h-11"
                   >
@@ -1001,15 +998,41 @@ export default function InterviewSessionPage() {
         )}
       </AnimatePresence>
 
+      {phase === "error" && !showEndModal && (
+        <div className="fixed inset-0 bg-black/60 z-40 flex items-center justify-center">
+          <div role="alertdialog" aria-modal="true" aria-labelledby="error-dialog-title" className="bg-[hsl(var(--card))] rounded-2xl p-8 max-w-sm w-full mx-4 text-center">
+            <h2 id="error-dialog-title" className="text-xl font-bold text-[var(--text-heading)]">Something went wrong</h2>
+            <p className="text-sm text-[var(--text-body)] mt-2">{errorText}</p>
+            <div className="flex flex-col gap-2 mt-6">
+              <Button
+                autoFocus
+                onClick={handleRetry}
+                className="bg-[var(--btn-primary)] hover:bg-[var(--btn-primary)]/90 text-white w-full"
+              >
+                Retry
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => setShowEndModal(true)}
+                className="text-[var(--text-body)] w-full"
+              >
+                End interview
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {phase === "ended" && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center">
-          <div className="bg-[hsl(var(--card))] rounded-2xl p-8 max-w-sm w-full mx-4 text-center">
-            <h2 className="text-xl font-bold text-[var(--text-heading)]">Interview Complete</h2>
+          <div role="dialog" aria-modal="true" aria-labelledby="done-dialog-title" className="bg-[hsl(var(--card))] rounded-2xl p-8 max-w-sm w-full mx-4 text-center">
+            <h2 id="done-dialog-title" className="text-xl font-bold text-[var(--text-heading)]">Interview Complete</h2>
             <p className="text-sm text-[var(--text-body)] mt-2">
               Great job! Let&apos;s see how you did.
             </p>
             <Button
-              onClick={() => router.push(`/practice/${sessionId}/results`)}
+              autoFocus
+              onClick={() => router.push(resultsUrl)}
               className="bg-[var(--btn-primary)] hover:bg-[var(--btn-primary)]/90 text-white mt-6 w-full"
             >
               View Results
@@ -1046,6 +1069,7 @@ function TranscriptPanel({
         <h2 className="text-sm font-bold text-[var(--text-heading)] whitespace-nowrap">Live Transcript</h2>
         <button
           onClick={onClose}
+          aria-label="Close transcript"
           className="text-[var(--text-body)] hover:text-[var(--text-heading)] transition-colors"
         >
           <X size={16} />
@@ -1083,17 +1107,6 @@ function TranscriptPanel({
         )}
       </div>
     </>
-  )
-}
-
-function ToolbarButton({ icon, label }: { icon: string; label: string }) {
-  return (
-    <button className="flex flex-col items-center gap-1 px-2 md:px-3 py-1.5 rounded-lg hover:bg-[var(--bg-muted)] transition-colors">
-      <div className="w-6 h-6 relative">
-        <Image src={icon} alt={label} fill className="object-contain" />
-      </div>
-      <span className="text-[10px] text-[var(--text-body)]">{label}</span>
-    </button>
   )
 }
 

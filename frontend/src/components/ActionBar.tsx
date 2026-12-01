@@ -21,8 +21,6 @@ export function ActionBar({
 }: ActionBarProps) {
   return (
     <div className="mt-8">
-      {" "}
-      {/* 32px margin-top */}
       <div className="w-full max-w-[1120px] mx-auto px-5 md:px-10 py-4 flex items-center justify-center gap-4">
         <Button
           variant="ghost"

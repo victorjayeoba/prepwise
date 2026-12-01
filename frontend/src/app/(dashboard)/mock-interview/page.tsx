@@ -1,43 +1,43 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Button } from "@/components/ui/button";
-import {
-  Upload,
-  Video,
-  Phone,
-  Monitor,
-  FileText,
-  X,
-  CircleCheckBig,
-} from "lucide-react";
+import { Video, Phone, Monitor, CircleCheckBig } from "lucide-react";
+import { ActionBar } from "@/components/ActionBar";
+import { ComingSoonBadge, CvUploadComingSoon } from "@/components/cv-upload-coming-soon";
+import { isSpeechRecognitionSupported } from "@/hooks/useSpeechRecognition";
+import { readError } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 
+// Only the video format exists today; the others are shown as upcoming.
 const interviewTypes = [
   {
     id: "video",
     icon: Video,
     title: "Video Interview",
     description: "Full video call simulation with camera and microphone",
+    comingSoon: false,
   },
   {
     id: "phone",
     icon: Phone,
     title: "Phone Call",
     description: "Audio-only interview simulation",
+    comingSoon: true,
   },
   {
     id: "one-way",
     icon: Monitor,
     title: "One-Way Interview",
     description: "Record your answers to pre-recorded questions.",
+    comingSoon: true,
   },
 ];
 
 const guidelines = [
-  "You'll be asked 5 questions",
-  "Each question has a time limit (2-3 minutes)",
+  "You'll be asked 5 questions, a mix of technical, behavioural, product and introduction",
+  "Linda moves on after 5 seconds of silence once you've answered — or press Submit",
+  "If you don't say anything for 10 seconds, she moves to the next question",
   "No AI coaching or hints will be provided",
   "Answer as you would in a real interview",
 ];
@@ -46,21 +46,12 @@ export default function MockInterviewPage() {
   const router = useRouter();
   const [step, setStep] = useState<"setup" | "guidelines">("setup");
   const [selectedType, setSelectedType] = useState<string | null>(null);
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const [dragActive, setDragActive] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const canContinue = selectedType !== null;
-
-  function handleFile(file: File) {
-    setUploadedFile(file);
-  }
 
   async function handleStartInterview() {
-    setIsStarting(true)
-    setStartError(null)
+    setIsStarting(true);
+    setStartError(null);
     try {
       const res = await fetch("/api/interview/start", {
         method: "POST",
@@ -70,21 +61,24 @@ export default function MockInterviewPage() {
           difficulty: "intermediate",
           questionCount: 5,
         }),
-      })
-      const data = await res.json()
+      });
       if (!res.ok) {
-        setStartError(data.error || "Failed to start session")
-        return
+        setStartError(await readError(res, "Failed to start session"));
+        return;
       }
-      router.push(`/mock-interview/${data.sessionId}`)
+      const data = await res.json();
+      router.push(`/mock-interview/${data.sessionId}`);
     } catch {
-      setStartError("Something went wrong. Please try again.")
+      setStartError("Something went wrong. Please try again.");
     } finally {
-      setIsStarting(false)
+      setIsStarting(false);
     }
   }
 
   if (step === "guidelines") {
+    // Only rendered after a click, so reading `window` here can't cause a hydration mismatch.
+    const speechSupported = isSpeechRecognitionSupported();
+
     return (
       <div className="flex-1 flex flex-col items-center justify-center bg-[var(--bg-muted)] p-5 md:p-10">
         <div className="flex flex-col items-center text-center w-full max-w-[600px]">
@@ -115,26 +109,25 @@ export default function MockInterviewPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 mt-8">
-            <Button
-              variant="ghost"
-              className="text-[var(--text-body)]"
-              onClick={() => setStep("setup")}
-            >
-              Cancel
-            </Button>
+          {!speechSupported && (
+            <p role="alert" className="text-sm text-[var(--btn-danger)] mt-6">
+              Mock interviews listen to your spoken answers, and this browser
+              doesn&apos;t support speech recognition. Use Chrome or Edge — or try
+              Practice mode, where you can type your answers.
+            </p>
+          )}
+          {startError && (
+            <p role="alert" className="text-sm text-[var(--btn-danger)] mt-6">{startError}</p>
+          )}
 
-            <Button
-              className="bg-[var(--btn-primary)] hover:bg-[var(--btn-primary)]/90 text-white"
-              disabled={isStarting}
-              onClick={handleStartInterview}
-            >
-              {isStarting ? "Starting..." : "Start Interview"}
-            </Button>
-            {startError && (
-              <p className="text-sm text-[var(--btn-danger)] mt-2">{startError}</p>
-            )}
-          </div>
+          <ActionBar
+            canContinue={speechSupported}
+            isLoading={isStarting}
+            onBack={() => setStep("setup")}
+            onContinue={handleStartInterview}
+            continueLabel="Start Interview"
+            backLabel="Cancel"
+          />
         </div>
       </div>
     );
@@ -156,84 +149,7 @@ export default function MockInterviewPage() {
             <hr className="mt-4 border-border" />
           </div>
 
-          {/* Upload CV */}
-          <div>
-            <h2 className="text-lg font-bold text-[var(--text-heading)]">
-              Upload Your CV{" "}
-              <span className="text-[var(--text-body)] text-sm font-normal">
-                (Optional)
-              </span>
-            </h2>
-            <p className="text-[var(--text-body)] text-sm mt-1">
-              Upload your CV to get more personalized interview questions based
-              on your experience.
-            </p>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,.doc,.docx"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) handleFile(file);
-              }}
-            />
-
-            {uploadedFile ? (
-              <div className="mt-4 flex items-center gap-3 rounded-lg border border-border p-4">
-                <div className="w-10 h-10 rounded-lg bg-[var(--bg-muted)] flex items-center justify-center shrink-0">
-                  <FileText size={20} className="text-[var(--btn-primary)]" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-[var(--text-heading)] truncate">
-                    {uploadedFile.name}
-                  </p>
-                  <p className="text-xs text-[var(--text-body)]">
-                    {(uploadedFile.size / 1024).toFixed(1)} KB
-                  </p>
-                </div>
-                <button
-                  onClick={() => {
-                    setUploadedFile(null);
-                    if (fileInputRef.current) fileInputRef.current.value = "";
-                  }}
-                  className="p-1 rounded hover:bg-[var(--bg-muted)] text-[var(--text-body)] transition-colors"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            ) : (
-              <div
-                onClick={() => fileInputRef.current?.click()}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragActive(true);
-                }}
-                onDragLeave={() => setDragActive(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragActive(false);
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) handleFile(file);
-                }}
-                className={cn(
-                  "mt-4 flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed py-10 px-6 cursor-pointer transition-colors",
-                  dragActive
-                    ? "border-[var(--btn-primary)] bg-[var(--btn-primary-light)]"
-                    : "border-border hover:border-[var(--btn-primary)]",
-                )}
-              >
-                <Upload size={24} className="text-[var(--text-body)]" />
-                <p className="text-sm text-[var(--text-body)]">
-                  <span className="text-[var(--btn-primary)] font-medium">
-                    Click to upload
-                  </span>{" "}
-                  or drag and drop
-                </p>
-              </div>
-            )}
-          </div>
+          <CvUploadComingSoon />
 
           {/* Select Interview Type */}
           <div>
@@ -253,19 +169,24 @@ export default function MockInterviewPage() {
                   <button
                     key={type.id}
                     onClick={() => setSelectedType(type.id)}
+                    disabled={type.comingSoon}
+                    aria-pressed={isSelected}
                     className={cn(
                       "flex items-center gap-4 p-4 rounded-lg border-2 text-left transition-colors",
-                      isSelected
-                        ? "border-[var(--btn-primary)] bg-[var(--btn-primary-light)]"
-                        : "border-border hover:border-[var(--text-body)]",
+                      type.comingSoon
+                        ? "border-border opacity-50 cursor-not-allowed"
+                        : isSelected
+                          ? "border-[var(--btn-primary)] bg-[var(--btn-primary-light)]"
+                          : "border-border hover:border-[var(--text-body)]",
                     )}
                   >
                     <div className="w-10 h-10 rounded-lg bg-[var(--bg-muted)] flex items-center justify-center shrink-0">
                       <Icon size={20} className="text-[var(--text-heading)]" />
                     </div>
                     <div>
-                      <p className="font-semibold text-sm text-[var(--text-heading)]">
+                      <p className="font-semibold text-sm text-[var(--text-heading)] flex items-center gap-2">
                         {type.title}
+                        {type.comingSoon && <ComingSoonBadge />}
                       </p>
                       <p className="text-sm text-[var(--text-body)]">
                         {type.description}
@@ -278,34 +199,12 @@ export default function MockInterviewPage() {
           </div>
         </div>
 
-        {/* Spaced action bar */}
-
-        <div className="mt-8">
-          {" "}
-          {/* 32px margin-top */}
-          <div className="w-full max-w-[1120px] mx-auto px-5 md:px-10 py-4 flex items-center justify-center gap-4">
-            <Button
-              variant="ghost"
-              className="text-[var(--text-body)] px-6"
-              onClick={() => router.back()}
-            >
-              Cancel
-            </Button>
-
-            <Button
-              disabled={!canContinue}
-              onClick={() => setStep("guidelines")}
-              className={cn(
-                "text-white px-6 transition-colors",
-                canContinue
-                  ? "bg-[var(--btn-primary)] hover:bg-[var(--btn-primary)]/90"
-                  : "bg-[var(--btn-primary)] cursor-not-allowed opacity-50",
-              )}
-            >
-              Continue
-            </Button>
-          </div>
-        </div>
+        <ActionBar
+          canContinue={selectedType !== null}
+          onBack={() => router.back()}
+          onContinue={() => setStep("guidelines")}
+          backLabel="Cancel"
+        />
       </div>
     </div>
   );

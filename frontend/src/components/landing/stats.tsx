@@ -24,7 +24,7 @@ export function Stats() {
               </p>
 
               {/* Label */}
-              <p className="text-[11px] leading-[18px] tracking-[1px] uppercase text-[#C6C6C6] [font-family:'DM_Mono',monospace]">
+              <p className="text-[11px] leading-[18px] tracking-[1px] uppercase text-[#C6C6C6] font-[family-name:var(--font-dm-mono)]">
                 {item.label}
               </p>
             </div>

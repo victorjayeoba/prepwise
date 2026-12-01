@@ -5,6 +5,8 @@ import { useRouter, useParams } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Loader2, ChevronDown, ChevronUp } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { apiFetch, readError } from "@/lib/client/api"
+import { scoreColor } from "@/lib/client/format"
 
 interface AnswerResult {
   question: {
@@ -47,13 +49,12 @@ export default function ResultsPage() {
   useEffect(() => {
     async function fetchSummary() {
       try {
-        const res = await fetch(`/api/interview/${sessionId}/summary`)
-        const data = await res.json()
+        const res = await apiFetch(`/api/interview/${sessionId}/summary`)
         if (!res.ok) {
-          setError(data.error || "Failed to load results")
+          setError(await readError(res, "Failed to load results"))
           return
         }
-        setSummary(data)
+        setSummary(await res.json())
       } catch {
         setError("Failed to connect to server")
       } finally {
@@ -86,13 +87,6 @@ export default function ResultsPage() {
     )
   }
 
-  const scoreColor =
-    (summary.overallScore ?? 0) >= 70
-      ? "text-green-600"
-      : (summary.overallScore ?? 0) >= 40
-        ? "text-yellow-600"
-        : "text-[var(--btn-danger)]"
-
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
@@ -114,7 +108,7 @@ export default function ResultsPage() {
           {/* Score overview */}
           <div className="border border-border rounded-lg p-6 flex flex-col sm:flex-row items-center gap-6">
             <div className="flex flex-col items-center">
-              <p className={cn("text-5xl font-extrabold", scoreColor)}>
+              <p className={cn("text-5xl font-extrabold", scoreColor(summary.overallScore ?? 0))}>
                 {summary.overallScore ?? 0}
               </p>
               <p className="text-sm text-[var(--text-body)] mt-1">Overall Score</p>
@@ -154,6 +148,7 @@ export default function ResultsPage() {
                 <div key={idx} className="border border-border rounded-lg overflow-hidden">
                   <button
                     onClick={() => setExpandedIdx(isExpanded ? null : idx)}
+                    aria-expanded={isExpanded}
                     className="w-full flex items-center justify-between p-4 text-left"
                   >
                     <div className="flex-1 min-w-0">
@@ -167,10 +162,7 @@ export default function ResultsPage() {
                           </span>
                         )}
                         {wasAnswered ? (
-                          <span className={cn(
-                            "text-xs font-semibold",
-                            (answer.score ?? 0) >= 70 ? "text-green-600" : (answer.score ?? 0) >= 40 ? "text-yellow-600" : "text-[var(--btn-danger)]"
-                          )}>
+                          <span className={cn("text-xs font-semibold", scoreColor(answer.score ?? 0))}>
                             {answer.score}/100
                           </span>
                         ) : (

@@ -8,18 +8,13 @@ import { Home, LogOut, X } from "lucide-react"
 import { motion, AnimatePresence } from "framer-motion"
 import { cn } from "@/lib/utils"
 import { useAuthContext } from "@/context/auth-context"
-
-const navItems = [
-  { icon: "home", label: "Home", href: "/dashboard" },
-  { icon: "/icons/pratice.svg", label: "Practice mode", href: "/practice" },
-  { icon: "/icons/video-sidebar.svg", label: "Mock Interview", href: "/mock-interview" },
-  { icon: "/icons/analytics.svg", label: "Analytics", href: "/analytics" },
-]
+import { navItems, isNavActive } from "@/lib/client/nav"
 
 export function MobileHeader() {
   const [open, setOpen] = useState(false)
   const pathname = usePathname()
-  const { signOut } = useAuthContext()
+  const { user, signOut } = useAuthContext()
+  const initials = `${user?.firstName?.[0] ?? ""}${user?.lastName?.[0] ?? ""}`.toUpperCase()
 
   const handleSignOut = useCallback(() => {
     setOpen(false)
@@ -32,19 +27,21 @@ export function MobileHeader() {
         <div className="flex items-center gap-3">
           <button
             onClick={() => setOpen(true)}
+            aria-expanded={open}
             className="flex items-center justify-center w-8 h-8 text-white/70"
           >
             <Image src="/icons/sidebar.svg" alt="Menu" width={17} height={14} />
           </button>
           <span className="text-white font-semibold text-base">Prepwise</span>
         </div>
-        <Image
-          src="/image/profile-pic.jpg"
-          alt="Profile"
-          width={32}
-          height={32}
-          className="w-8 h-8 rounded-full object-cover"
-        />
+        {initials && (
+          <span
+            title={`${user?.firstName ?? ""} ${user?.lastName ?? ""}`.trim()}
+            className="w-8 h-8 rounded-full bg-[var(--sidebar-active)] text-[var(--sidebar-active-icon)] text-xs font-semibold flex items-center justify-center"
+          >
+            {initials}
+          </span>
+        )}
       </header>
 
       {/* Mobile drawer */}
@@ -73,6 +70,7 @@ export function MobileHeader() {
                 <span className="text-white font-semibold text-base">Prepwise</span>
                 <button
                   onClick={() => setOpen(false)}
+                  aria-label="Close menu"
                   className="flex items-center justify-center w-8 h-8 text-white/70 hover:text-white transition-colors"
                 >
                   <X size={20} />
@@ -82,15 +80,14 @@ export function MobileHeader() {
               {/* Nav */}
               <nav className="flex flex-col gap-1 flex-1 px-3">
                 {navItems.map((item) => {
-                  const isActive = item.href === "/dashboard"
-                    ? pathname === "/dashboard"
-                    : pathname.startsWith(item.href)
+                  const isActive = isNavActive(pathname, item.href)
 
                   return (
                     <Link
                       key={item.label}
                       href={item.href}
                       onClick={() => setOpen(false)}
+                      aria-current={isActive ? "page" : undefined}
                       className={cn(
                         "flex items-center gap-3 h-11 px-3 rounded-xl transition-colors",
                         isActive
@@ -106,7 +103,7 @@ export function MobileHeader() {
                       ) : (
                         <Image
                           src={item.icon}
-                          alt={item.label}
+                          alt=""
                           width={20}
                           height={20}
                           className="shrink-0"

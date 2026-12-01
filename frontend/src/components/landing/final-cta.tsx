@@ -11,7 +11,7 @@ export function FinalCTA() {
         </h2>
 
         {/* Copy */}
-        <p className="text-[13px] leading-[23px] text-[#888888] max-w-[683px] [font-family:'DM_Mono',monospace]">
+        <p className="text-[13px] leading-[23px] text-[#888888] max-w-[683px] font-[family-name:var(--font-dm-mono)]">
           No generic tips. Just honest, AI-powered practice that prepares you
           for the real thing.
         </p>
@@ -19,7 +19,7 @@ export function FinalCTA() {
         {/* CTA Button */}
         <Link
           href="/auth"
-          className="mt-4 inline-flex items-center justify-center px-10 py-4 bg-[#0A0A0A] text-[#F7F6F2] text-[11px] tracking-[1.65px] uppercase [font-family:'DM_Mono',monospace] hover:opacity-80 transition-opacity"
+          className="mt-4 inline-flex items-center justify-center px-10 py-4 bg-[#0A0A0A] text-[#F7F6F2] text-[11px] tracking-[1.65px] uppercase font-[family-name:var(--font-dm-mono)] hover:opacity-80 transition-opacity"
         >
           Start for free
         </Link>
